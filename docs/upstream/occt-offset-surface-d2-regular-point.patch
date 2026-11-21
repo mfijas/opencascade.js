@@ -1,0 +1,43 @@
+diff --git a/src/ModelingData/TKG3d/Geom/Geom_OffsetSurfaceUtils.pxx b/src/ModelingData/TKG3d/Geom/Geom_OffsetSurfaceUtils.pxx
+index 9ec0e2b247..f0738851b5 100644
+--- a/src/ModelingData/TKG3d/Geom/Geom_OffsetSurfaceUtils.pxx
++++ b/src/ModelingData/TKG3d/Geom/Geom_OffsetSurfaceUtils.pxx
+@@ -1248,7 +1248,21 @@ bool EvaluateD2(double                  theU,
+     aDerSurf.SetValue(0, 3, aD3V);
+ 
+     // Use ComputeDerivatives to populate DerNUV
+-    if (aOscInfo.HasOsculating() && !aOscSurf.IsNull())
++    if (aMaxOrder == 0)
++    {
++      // Regular point: below, CSLib::Normal and CSLib::DNNormal read the derivatives of
++      // dS/du ^ dS/dv up to order 2 only, and those take the basis derivatives up to order 3,
++      // all set above. ComputeDerivatives would also evaluate orders 4 to 6 of the basis,
++      // which nothing reads.
++      for (int i = 0; i <= 2; ++i)
++      {
++        for (int j = 0; i + j <= 2; ++j)
++        {
++          aDerNUV.SetValue(i, j, CSLib::DNNUV(i, j, aDerSurf));
++        }
++      }
++    }
++    else if (aOscInfo.HasOsculating() && !aOscSurf.IsNull())
+     {
+       if (!ComputeDerivatives(aMaxOrder,
+                               3,
+@@ -1316,12 +1330,9 @@ bool EvaluateD2(double                  theU,
+         aDerSurf(0, 1).Added(CSLib::DNNormal(0, 1, aDerNUV, aOrderU, aOrderV).Multiplied(aSign));
+ 
+       // For D2, re-fetch from basis surface
+-      gp_Vec aDN20 = theBasisSurf->EvalDN(theU, theV, 2, 0);
+-      gp_Vec aDN02 = theBasisSurf->EvalDN(theU, theV, 0, 2);
+-      gp_Vec aDN11 = theBasisSurf->EvalDN(theU, theV, 1, 1);
+-      theD2U       = aDN20;
+-      theD2V       = aDN02;
+-      theD2UV      = aDN11;
++      theD2U  = aDerSurf(2, 0);
++      theD2V  = aDerSurf(0, 2);
++      theD2UV = aDerSurf(1, 1);
+ 
+       // Add offset corrections using CSLib::DNNormal
+       theD2U.Add(CSLib::DNNormal(2, 0, aDerNUV, aOrderU, aOrderV).Multiplied(aSign));
