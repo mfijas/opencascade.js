@@ -1,0 +1,52 @@
+From 6527b7f8284ff7d4bc798d21cac72441387c20ef Mon Sep 17 00:00:00 2001
+From: mfijas <michal.fijas@gmail.com>
+Date: Sun, 22 Nov 2026 14:37:53 +0100
+Subject: [PATCH] Modeling - Split a fillet only where its section is punctual
+
+ChFi3d_FilBuilder::SplitSurf cuts a fillet surface where its section
+shrinks to a point: at the minima of the distance between its boundary
+isos, found by ChFi3d_SearchSing. It then kept a root if the function's
+value there was below tolapp3d, but that value is the derivative of half
+the squared distance, about 1e-16 at any minimum. So any minimum was
+taken as punctual, including the round-off "minima" of the distance on
+a fillet of constant section.
+
+SplitSurf runs when the blend function's smallest distance, taken over
+all its evaluations including the solver's trial points, is below
+100 tolapp3d, which is close to chance. A constant radius fillet between
+a drafted elliptic face and a plane (chord 0.575) hit 9e-5 and was cut
+into 7 pieces, the first one degenerate, and its onsame end corner then
+failed with "OneCorner : bouchon non ecrit".
+
+The root is now kept only if the distance between the isos there is
+below tolapp3d.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../TKFillet/ChFi3d/ChFi3d_FilBuilder.cxx              | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_FilBuilder.cxx b/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_FilBuilder.cxx
+index d2b91f7239..f052dce3d6 100644
+--- a/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_FilBuilder.cxx
++++ b/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_FilBuilder.cxx
+@@ -2341,10 +2341,12 @@ void ChFi3d_FilBuilder::SplitSurf(NCollection_Sequence<occ::handle<ChFiDS_SurfDa
+                               50);
+       if (Resol.IsDone())
+       {
+-        double Val, racine = Resol.Root();
+-
+-        Fonc.Value(Resol.Root(), Val);
+-        if (Val < tolapp3d)
++        const double racine = Resol.Root();
++        // The root is a minimum of the distance between the iso curves at
++        // the boundaries (Fonc is the derivative of half its square, so it
++        // vanishes at any minimum): the iso v = racine is punctual only if
++        // that distance itself vanishes.
++        if (Courbe1->Value(racine).Distance(Courbe2->Value(racine)) < tolapp3d)
+         {
+           // the solution (avoiding the risks of confusion)
+           if (LesVi.Length() == 0)
+-- 
+2.50.1 (Apple Git-155)
+

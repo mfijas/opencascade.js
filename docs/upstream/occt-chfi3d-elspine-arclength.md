@@ -77,7 +77,8 @@ Native build of 8.0.1 (RelWithDebInfo, `-UOCC_CONVERT_SIGNALS`, macOS):
   improve: `bugs modalg_7 bug25206` and `chamfer dist_angle A1`.
 - All 7,275 OCCT GTests pass.
 
-Known open case: the drafted-ellipse fillet above builds at radii 0.3, 0.45, 0.5, 0.55,
-0.6 and 0.7, but fails at 0.4 in its end corner (`OneCorner : bouchon non ecrit`). There
-the walk records a face-edge crossing on the extension that the unpatched walk misses,
-and the onsame corner cannot close the split fillet. Unpatched OCCT builds all 7.
+The drafted-ellipse fillet above, at R0.4, then failed in its end corner (`OneCorner :
+bouchon non ecrit`), though unpatched OCCT builds it. The cause is a separate defect in
+`ChFi3d_FilBuilder::SplitSurf`, which unpatched OCCT avoids by a 13% margin on a chance
+trigger. See [`occt-chfi3d-splitsurf.md`](occt-chfi3d-splitsurf.md). With both patches it
+builds at all 7 radii.

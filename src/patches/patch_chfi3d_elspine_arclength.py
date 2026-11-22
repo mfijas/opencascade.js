@@ -47,6 +47,17 @@ THE FIX:
    its largest value. Removals that smooth a real tangent kink are kept
    (blend bfuseblend B7 has a 37 degree kink at its guide's seam). Curves
    below the threshold go exactly as before.
+3. ChFi3d_FilBuilder::SplitSurf cuts a fillet where its section shrinks to
+   a point, at the minima of the distance between its boundary isos. It
+   took any root of that distance's derivative (ChFi3d_SearchSing, ~1e-16
+   at every minimum) as such a point, so on a fillet of constant section
+   it cut at the round-off "minima" of the distance. It runs only when the
+   blend function's smallest distance, over all its evaluations including
+   the solver's trial points, is <= 100 tolapp3d, which is chance: the
+   draft-ellipse-tab fillet at R0.4 is at 0.0113 against 0.01 unpatched, at
+   9e-5 with 1 and 2, and was cut in 7, its first piece degenerate, and the
+   corner failed ("OneCorner : bouchon non ecrit"). It now cuts only where
+   the distance itself is below tolapp3d.
 
 An earlier version (approximating the guide by Approx_CurvilinearParameter)
 broke 8 cases of OCCT's DRAW tests through its approximation error. This one,
@@ -68,7 +79,7 @@ import sys
 # (path in the OCCT tree, SHA256 before, SHA256 after, (anchor, replacement)
 # pairs applied in order, each anchor matching exactly once).
 # ChFi3d_Builder_0.cxx starts as patch_chfi3d_inttraces_recadre.py leaves it;
-# the ChFiDS_ElSpine files are pristine (OCCT b8f597c677).
+# the other files are pristine (OCCT b8f597c677).
 TARGETS = (
     (
         'src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_0.cxx',
@@ -366,6 +377,41 @@ Standard_EXPORT void ChFi3d_PerformElSpine(occ::handle<ChFiDS_ElSpine>& HES,
   // Temporary
   // gp_Pnt ptgui;
   // gp_Vec d1gui;
+""",
+            ),
+        ),
+    ),
+    (
+        'src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_FilBuilder.cxx',
+        '67cc3872041aaa944ffc64361ebcbe569f49b43a6a4b3329b071c75d7ae8cbd3',
+        'f0be8d887afa09ea9bc0359c67bbc50720771d05e6af5f3666b733e29cdccffe',
+        (
+            (
+"""\
+                              50);
+      if (Resol.IsDone())
+      {
+        double Val, racine = Resol.Root();
+
+        Fonc.Value(Resol.Root(), Val);
+        if (Val < tolapp3d)
+        {
+          // the solution (avoiding the risks of confusion)
+          if (LesVi.Length() == 0)
+""",
+"""\
+                              50);
+      if (Resol.IsDone())
+      {
+        const double racine = Resol.Root();
+        // The root is a minimum of the distance between the iso curves at
+        // the boundaries (Fonc is the derivative of half its square, so it
+        // vanishes at any minimum): the iso v = racine is punctual only if
+        // that distance itself vanishes.
+        if (Courbe1->Value(racine).Distance(Courbe2->Value(racine)) < tolapp3d)
+        {
+          // the solution (avoiding the risks of confusion)
+          if (LesVi.Length() == 0)
 """,
             ),
         ),
