@@ -1,13 +1,14 @@
 # OCCT: a fillet fails when its spine's edge curve is not parametrized near arc length (`ChFi3d_PerformElSpine`)
 
 - **Upstream project**: [Open-Cascade-SAS/OCCT](https://github.com/Open-Cascade-SAS/OCCT)
-- **Affected file**: `src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_0.cxx` (`ChFi3d_PerformElSpine`)
-- **Affected versions**: the 8.0.1 tag `b8f597c677` (blob `2fe42a0028`).
+- **Affected files**: `src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_0.cxx` (`ChFi3d_PerformElSpine`),
+  `src/ModelingAlgorithms/TKFillet/ChFiDS/ChFiDS_ElSpine.hxx`/`.cxx`
+- **Affected versions**: the 8.0.1 tag `b8f597c677`.
 - **Patch**: [`occt-chfi3d-elspine-arclength.patch`](occt-chfi3d-elspine-arclength.patch)
 - **Local carrier**: `src/patches/patch_chfi3d_elspine_arclength.py`, applied by
-  `nx run ocjs:apply-patches` after `patch_chfi3d_inttraces_recadre.py` (same file;
-  it starts from that patch's result). Remove it once an OCCT release containing the
-  upstream fix is pinned.
+  `nx run ocjs:apply-patches` after `patch_chfi3d_inttraces_recadre.py` (which edits
+  `ChFi3d_Builder_0.cxx` too; this patch starts from its result). Remove it once an OCCT
+  release containing the upstream fix is pinned.
 - **Status**: prepared, **not submitted**.
 
 ## Summary
@@ -31,31 +32,52 @@ then nearly stalls. The walk follows it and stops at W = 0.477, short of the end
 off any restriction. `ComputeData` judges that it drags and walks again at the first
 walk's average step (5e-4). That crawls 37,296 points to the end, and the trace is
 found twisted with no neighbour to fill from: `ChFiDS_TwistedSurface`. A slightly
-different loft fails with `ChFiDS_Error` instead. Each loop starts at its tube's seam,
-so the bad stretch of the guide is where the walk starts and crosses the seam. Cutting
-the tube face in two (which also cuts and reapproximates the edge) hides the bug;
-making the face periodic doesn't.
+different loft fails with `ChFiDS_Error` instead.
+
+A second defect is hidden behind the first. To make the elspine C2 (or C4) in its own
+parameter, `PerformElSpine` removes knots with a tolerance of a tenth of the spine's
+length. Where the parametric speed drops fast (12 times within one knot span, where two
+intersection edges meet), that can only be done by folding the curve. One tube's
+elspine got a near cusp of curvature 1.26e5 (0.42 at most before the removal), within
+a micron of the edge. Once the guide followed the spine, the walk stalled on that cusp.
 
 ## Fix
 
-After the extensions past the stripe's ends are made (`GeomLib::ExtendCurveToPoint`), sample
-the abscissa of the spine's part of the curve at 200 parameters. If the normalized parameter
-strays from the normalized abscissa by more than 1%, replace the whole curve, extensions
-included, with an `Approx_CurvilinearParameter` approximation (C2, tolerance `tolesp`, degree at
-most 14; it cuts at the curve's own C2/C3 breaks). Its parameter is scaled so that the spine's
-ends keep their places, and the elspine's first and last parameters are moved to the same points.
-Lines, circles and curves parametrized close to arc length are untouched.
+1. `ChFiDS_ElSpine::SetLengthParametrization` keeps the elspine's curve exactly and
+   maps its parameter W to the curve's parameter by length. The signed length is
+   tabulated at 256 parameters or more (8-point Gauss between them) and inverted by
+   safeguarded Newton. D1 to D3 follow by the chain rule; `Intervals`, `Resolution`,
+   `Trim`, `SetOrigin` and `GetType` (`GeomAbs_OtherCurve`, since `BSpline()` would give
+   the curve in its own parameter) follow the map. On a curve that is not periodic,
+   only the spine's part is mapped. Beyond it, on the extensions past the stripe's
+   ends, W stays proportional to the curve parameter, joined C1. With the extensions
+   mapped too, the end corner of a fillet round a drafted ellipse ending at a tab
+   failed at 3 of 7 radii, where the extension's fillet crosses a face edge.
+2. `PerformElSpine` applies the map when, on the spine's part, the parameter drifts from
+   the length by more than 1% of it (200 samples). It then checks each knot removal:
+   a removal at a tangent-continuous knot is undone if it makes the curvature near the
+   knot more than 10 times its largest value. Removals that smooth a real tangent kink
+   are kept: in `blend bfuseblend B7` the elspine of two crossed cylinders has a 37°
+   kink at its seam, which only the removal makes walkable. Curves below the threshold
+   go exactly as before.
 
-It has to come after the extensions. `ExtendCurveToPoint` matches the end derivatives with respect
-to the parameter, so an extension built from the reparametrized curve has another shape. A fillet
-round a drafted ellipse ending at a tab (drift 1.8%) extends its elspine 25 mm past each end. Built
-from the reparametrized curve, the extension ran 15 mm off the spine's tangent where the original
-ran 9 mm, and the corner at the tab failed, or not, depending on the approximation's degree.
-Reparametrized after the extensions, it builds at every degree tried (5, 8, 11, 14).
+An earlier version replaced the curve with an `Approx_CurvilinearParameter`
+approximation (C2, tolerance `tolesp`). It fixed the repro but broke 8 DRAW cases
+through its approximation error: the fillet code expects the elspine to lie on the
+spine's edges.
 
 ## Effect
 
-Native build of 8.0.1 (RelWithDebInfo, `-UOCC_CONVERT_SIGNALS`, macOS), R0.8 on all
-four edges: both repros build (0.29 s and 0.39 s; before, one edge failed after
-9.7 s). The blends add 2.74 to 2.92 mm³ each, and BRepCheck finds the results
-valid. The drafted-ellipse fillet above builds as before the patch. All 7,275 OCCT GTests pass. The DRAW `tests/blend` suite has not been run.
+Native build of 8.0.1 (RelWithDebInfo, `-UOCC_CONVERT_SIGNALS`, macOS):
+
+- R0.8 on all four tube edges: both repros build. The blends add 2.73 to 2.92 mm³
+  each, and BRepCheck finds the results valid.
+- DRAW, with the 7.9.0 test dataset: `tests/blend`, `tests/chamfer` and 65
+  fillet/chamfer cases from other groups (819 cases) show no regressions. Two cases
+  improve: `bugs modalg_7 bug25206` and `chamfer dist_angle A1`.
+- All 7,275 OCCT GTests pass.
+
+Known open case: the drafted-ellipse fillet above builds at radii 0.3, 0.45, 0.5, 0.55,
+0.6 and 0.7, but fails at 0.4 in its end corner (`OneCorner : bouchon non ecrit`). There
+the walk records a face-edge crossing on the extension that the unpatched walk misses,
+and the onsame corner cannot close the split fillet. Unpatched OCCT builds all 7.

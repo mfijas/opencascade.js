@@ -1,8 +1,8 @@
-From 82f2ee5175987d54b2e0c693393991b9435aef7b Mon Sep 17 00:00:00 2001
+From 16f36dcad61bf8df93e4e7b7d0a0eabac47b179a Mon Sep 17 00:00:00 2001
 From: mfijas <michal.fijas@gmail.com>
-Date: Sun, 22 Nov 2026 01:55:33 +0100
-Subject: [PATCH] Modeling - Parametrize a fillet's elspine by arc length when
- its edges are not
+Date: Sun, 22 Nov 2026 13:41:31 +0100
+Subject: [PATCH] Modeling - Make a fillet's elspine follow the spine's
+ abscissa exactly
 
 ChFi3d_PerformElSpine maps the knots of the concatenated spine edge
 curves linearly onto the spine's abscissa range, so the guide point at W
@@ -13,36 +13,141 @@ the guide 4 mm ahead of the spine within 0.5 mm of the start. The walking
 then stopped short off any restriction, crawled on at a tiny step and
 failed with ChFiDS_TwistedSurface, or with ChFiDS_Error.
 
-After the extensions past the stripe's ends are made, if the parameter of
-the spine's part drifts from its arc length by more than 1% of its
-length, replace the curve, extensions included, with an
-Approx_CurvilinearParameter approximation scaled so that the spine's ends
-keep their places. Doing it after the extensions keeps their shape, which
-ExtendCurveToPoint takes from the end derivatives. Curves parametrized
-close to arc length are untouched.
+ChFiDS_ElSpine::SetLengthParametrization keeps the elspine's curve
+exactly and maps its parameter to the curve's by length (a tabulated,
+Gauss-integrated length inverted by Newton; derivatives by the chain
+rule; intervals, resolution, trim and origin follow). On a curve that is
+not periodic only the spine's part is mapped; beyond it the parameter
+stays proportional to the curve's, joined C1. PerformElSpine applies it
+when the parameter of the spine's part drifts from its length by more
+than 1%.
+
+In that case it also checks the knot removals that make the curve C2 or
+C4 in its own parameter: where the parametric speed drops fast they fold
+the curve into a near cusp (curvature 1.26e5 on a curve of 0.42 at most,
+within a micron of it), on which the walking stalls. A removal at a
+tangent continuous knot is undone if it makes the curvature near it more
+than 10 times its largest value; removals smoothing a real tangent kink
+are kept.
+
+DRAW tests/blend, tests/chamfer and 65 other fillet/chamfer cases: no
+regressions, bug25206 and chamfer dist_angle A1 improve. GTests pass.
 ---
- .../TKFillet/ChFi3d/ChFi3d_Builder_0.cxx      | 97 +++++++++++++++++++
- 1 file changed, 97 insertions(+)
+ .../TKFillet/ChFi3d/ChFi3d_Builder_0.cxx      | 177 ++++++-
+ .../TKFillet/ChFiDS/ChFiDS_ElSpine.cxx        | 437 +++++++++++++++++-
+ .../TKFillet/ChFiDS/ChFiDS_ElSpine.hxx        |  55 +++
+ 3 files changed, 659 insertions(+), 10 deletions(-)
 
 diff --git a/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_0.cxx b/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_0.cxx
-index 2fe42a0028..69a2d631a9 100644
+index 2fe42a0028..2050de9e1e 100644
 --- a/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_0.cxx
 +++ b/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_0.cxx
-@@ -22,6 +22,8 @@
+@@ -22,6 +22,7 @@
  
  #include <AppParCurves_MultiBSpCurve.hxx>
  #include <Approx_SameParameter.hxx>
-+#include <Approx_CurvilinearParameter.hxx>
 +#include <GCPnts_AbscissaPoint.hxx>
  #include <BRepLib.hxx>
  #include <BRepTools.hxx>
  #include <BRepTopAdaptor_HVertex.hxx>
-@@ -4792,6 +4794,93 @@ static bool GoodExt(const occ::handle<Geom_Curve>& C,
+@@ -4792,6 +4793,153 @@ static bool GoodExt(const occ::handle<Geom_Curve>& C,
    return true;
  }
  
 +//=======================================================================
-+// function : ChFi3d_ArcLengthElSpine
++// function : ChFi3d_MaxCurvature
++// purpose  : Largest curvature of theCurve, sampled in each knot span on
++//            the knot spans from theFirstKnot to theLastKnot (indices,
++//            clamped), each sampled from inside so as to see both sides of
++//            each knot. Used to tell whether a knot removal has made the
++//            curve fold on itself.
++//=======================================================================
++static double ChFi3d_MaxCurvature(const occ::handle<Geom_BSplineCurve>& theCurve,
++                                  const int                             theFirstKnot,
++                                  const int                             theLastKnot)
++{
++  const int    aNbSamples = 200;
++  const int    aK0        = std::max(theFirstKnot, theCurve->FirstUKnotIndex());
++  const int    aK1        = std::min(theLastKnot, theCurve->LastUKnotIndex());
++  double       aMax       = 0.;
++  gp_Pnt       aP;
++  gp_Vec       aD1, aD2;
++  for (int k = aK0; k < aK1; ++k)
++  {
++    const double a = theCurve->Knot(k), b = theCurve->Knot(k + 1);
++    for (int i = 0; i < aNbSamples; ++i)
++    {
++      theCurve->D2(a + (b - a) * (i + 0.5) / aNbSamples, aP, aD1, aD2);
++      const double aV = aD1.Magnitude();
++      if (aV <= gp::Resolution())
++      {
++        return Precision::Infinite();
++      }
++      aMax = std::max(aMax, aD1.Crossed(aD2).Magnitude() / (aV * aV * aV));
++    }
++  }
++  return aMax;
++}
++
++//=======================================================================
++// function : ChFi3d_RemoveKnot
++// purpose  : BSpline->RemoveKnot(theIndex, theMult, theTol), except that,
++//            when theIsChecked, the removal is undone if the curve is
++//            smooth (tangent continuous) at the knot and the removal makes
++//            the curvature near it more than 10 times its largest value.
++//            Removing a knot to make a curve C2 in its parameter, where the
++//            parametric speed changes fast (as where intersection edges
++//            meet), can only be done by folding the curve into a near cusp
++//            (seen: curvature 1e5 on a curve of curvature 0.4 at most,
++//            within 1 micron of it); smoothing a real tangent kink, which
++//            the walking cannot follow, is kept.
++//=======================================================================
++static void ChFi3d_RemoveKnot(occ::handle<Geom_BSplineCurve>& theCurve,
++                              const int                       theIndex,
++                              const int                       theMult,
++                              const double                    theTol,
++                              const bool                      theIsChecked)
++{
++  if (!theIsChecked)
++  {
++    theCurve->RemoveKnot(theIndex, theMult, theTol);
++    return;
++  }
++  // The poles a removal moves are within degree spans of the knot.
++  const int    aDeg  = theCurve->Degree();
++  const int    aK0   = theIndex - aDeg - 1;
++  const int    aK1   = theIndex + aDeg + 1;
++  const double aU    = theCurve->Knot(theIndex);
++  const double aEps  = 1.e-9 * std::max(1., std::abs(aU));
++  bool         isKink = false;
++  if (theIndex > theCurve->FirstUKnotIndex() || theCurve->IsPeriodic())
++  {
++    gp_Pnt aP;
++    gp_Vec aLeft, aRight;
++    theCurve->D1(aU - aEps, aP, aLeft);
++    theCurve->D1(aU + aEps, aP, aRight);
++    isKink = aLeft.Magnitude() > gp::Resolution() && aRight.Magnitude() > gp::Resolution()
++             && aLeft.Angle(aRight) > 1.e-3;
++  }
++  occ::handle<Geom_BSplineCurve> aCopy = occ::down_cast<Geom_BSplineCurve>(theCurve->Copy());
++  if (!aCopy->RemoveKnot(theIndex, theMult, theTol))
++  {
++    return;
++  }
++  if (!isKink)
++  {
++    const double aBefore = ChFi3d_MaxCurvature(theCurve, aK0, aK1);
++    const double aAfter  = ChFi3d_MaxCurvature(aCopy, aK0, aK1);
++    if (aAfter > 10. * aBefore)
++    {
++      return;
++    }
++  }
++  theCurve = aCopy;
++}
++
++//=======================================================================
++// function : ChFi3d_IsFarFromLength
 +// purpose  : The parameter of an elspine has to follow the abscissa of the
 +//            spine: PerformElSpine maps the knots of the concatenated edge
 +//            curves linearly onto the spine's abscissa range, so the guide
@@ -53,22 +158,18 @@ index 2fe42a0028..69a2d631a9 100644
 +//            it), and the walking then follows a guide which runs ahead of,
 +//            then stalls behind, the spine by millimetres, and fails
 +//            (TwistedSurface after an endless crawl, or Error).
-+//            If the parameter of theCurve on [theWFirst, theWLast] (the
-+//            spine's part) drifts from its arc length by more than 1% of
-+//            that length, theCurve, extensions included, is replaced by an
-+//            approximation parametrized by its arc length, scaled so that
-+//            theWFirst and theWLast keep their places, and theFirst and
-+//            theLast (parameters on theCurve) are moved to the same points
-+//            on the new curve. Returns false if theCurve is kept.
-+//            It runs after the extensions are made, so that their shape,
-+//            which depends on the derivatives at the ends, stays as it was.
++//            Returns true if the parameter of theCurve on [theWFirst,
++//            theWLast] (the spine's part) drifts from its arc length by more
++//            than 1% of that length; theWPerLength is then the length of
++//            [theWFirst, theWLast] divided by the length of the curve on it.
++//            The elspine is then parametrized by length (exactly: the curve
++//            is kept), the first ends of the two ranges matching.
 +//=======================================================================
-+static bool ChFi3d_ArcLengthElSpine(occ::handle<Geom_BSplineCurve>& theCurve,
-+                                    const double                    theWFirst,
-+                                    const double                    theWLast,
-+                                    double&                         theFirst,
-+                                    double&                         theLast,
-+                                    const double                    theTol)
++static bool ChFi3d_IsFarFromLength(const occ::handle<Geom_BSplineCurve>& theCurve,
++                                   const double                          theWFirst,
++                                   const double                          theWLast,
++                                   const double                          theTol,
++                                   double&                               theWPerLength)
 +{
 +  if (theWLast - theWFirst <= gp::Resolution())
 +  {
@@ -96,56 +197,677 @@ index 2fe42a0028..69a2d631a9 100644
 +  {
 +    aDrift = std::max(aDrift, std::abs(anAbscissa(i) / aLength - double(i) / aNbSamples));
 +  }
-+  if (aDrift < 0.01)
-+  {
-+    return false;
-+  }
-+
-+  occ::handle<GeomAdaptor_Curve> aHCurve = new GeomAdaptor_Curve(theCurve);
-+  Approx_CurvilinearParameter    anApprox(aHCurve, theTol, GeomAbs_C2, 14, 1000);
-+  if (!anApprox.IsDone() || !anApprox.HasResult())
-+  {
-+    return false;
-+  }
-+  occ::handle<Geom_BSplineCurve> aNew = anApprox.Curve3d();
-+
-+  // The new parameter of a point at abscissa s from the curve's start is
-+  // theWFirst + aScale * (s - s(theWFirst)), aScale making theWLast land at
-+  // theWLast.
-+  const double aC0     = theCurve->FirstParameter();
-+  const double aS0     = GCPnts_AbscissaPoint::Length(aGAC, aC0, theWFirst);
-+  const double aTotal  = GCPnts_AbscissaPoint::Length(aGAC, aC0, theCurve->LastParameter());
-+  const double aScale  = (theWLast - theWFirst) / aLength;
-+  const double aSFirst = GCPnts_AbscissaPoint::Length(aGAC, aC0, theFirst);
-+  const double aSLast  = GCPnts_AbscissaPoint::Length(aGAC, aC0, theLast);
-+
-+  NCollection_Array1<double> aKnots(aNew->Knots());
-+  BSplCLib::Reparametrize(theWFirst - aScale * aS0, theWFirst + aScale * (aTotal - aS0), aKnots);
-+  aNew->SetKnots(aKnots);
-+  theFirst = theWFirst + aScale * (aSFirst - aS0);
-+  theLast  = theWFirst + aScale * (aSLast - aS0);
-+  theCurve = aNew;
-+  return true;
++  theWPerLength = (theWLast - theWFirst) / aLength;
++  return aDrift >= 0.01;
 +}
 +
  //=================================================================================================
  
  Standard_EXPORT void ChFi3d_PerformElSpine(occ::handle<ChFiDS_ElSpine>& HES,
-@@ -5179,6 +5268,14 @@ Standard_EXPORT void ChFi3d_PerformElSpine(occ::handle<ChFiDS_ElSpine>& HES,
-     LocalWL = BSpline->LastParameter();
+@@ -5212,6 +5360,13 @@ Standard_EXPORT void ChFi3d_PerformElSpine(occ::handle<ChFiDS_ElSpine>& HES,
+     }
    }
    //
-+  // Parametrization by arc length, if the edge curves are far from it.
-+  if (ChFi3d_ArcLengthElSpine(BSpline, Wrefdeb, Wreffin, WF, WL, tol))
-+  {
-+    LocalWF = BSpline->FirstParameter();
-+    LocalWL = BSpline->LastParameter();
-+    caredeb = carefin = 0;
-+  }
++  // If the parameter of the curve is far from its arc length, the elspine
++  // is parametrized by length at the end, and the knot removals below are
++  // checked (see ChFi3d_RemoveKnot).
++  double     aWPerLength = 1.;
++  const bool isFarFromLength =
++    ChFi3d_IsFarFromLength(BSpline, Wrefdeb, Wreffin, tol, aWPerLength);
 +  //
-   // Reparametrisation et segmentation sur le domaine de la Spine.
-   if (std::abs(BSpline->FirstParameter() - WF) < tol)
+   int fk, lk, MultMax, ii;
+   // Deformation eventuelle pour rendre la spine C2.
+   // ou C3 pour des approx C2
+@@ -5259,12 +5414,12 @@ Standard_EXPORT void ChFi3d_PerformElSpine(occ::handle<ChFiDS_ElSpine>& HES,
    {
+     if (BSpline->Multiplicity(ii) > MultMax)
+     {
+-      Bof = BSpline->RemoveKnot(ii, MultMax, std::abs(WL - WF) / 10);
++      ChFi3d_RemoveKnot(BSpline, ii, MultMax, std::abs(WL - WF) / 10, isFarFromLength);
+     }
+     // See C4
+     if (BSpline->Multiplicity(ii) > MultMin)
+     {
+-      Bof = BSpline->RemoveKnot(ii, MultMin, std::abs(WL - WF) * 1.e-4);
++      ChFi3d_RemoveKnot(BSpline, ii, MultMin, std::abs(WL - WF) * 1.e-4, isFarFromLength);
+     }
+   }
+   // elspine periodic => BSpline Periodic
+@@ -5276,7 +5431,7 @@ Standard_EXPORT void ChFi3d_PerformElSpine(occ::handle<ChFiDS_ElSpine>& HES,
+       // modified by NIZNHY-PKV Fri Dec 10 12:20:22 2010ft
+       if (iToApproxByC2)
+       {
+-        Bof = BSpline->RemoveKnot(1, MultMax, std::abs(WL - WF) / 10);
++        ChFi3d_RemoveKnot(BSpline, 1, MultMax, std::abs(WL - WF) / 10, isFarFromLength);
+       }
+       // Bof = BSpline->RemoveKnot(1, MultMax, std::abs(WL-WF)/10);
+       // modified by NIZNHY-PKV Mon Dec 13 14:12:54 2010t
+@@ -5320,6 +5475,22 @@ Standard_EXPORT void ChFi3d_PerformElSpine(occ::handle<ChFiDS_ElSpine>& HES,
+   // Le Resultat
+   ES.SetCurve(BSpline);
+ 
++  // Parametrization by arc length, if the edge curves are far from it.
++  if (isFarFromLength)
++  {
++    // The knot removals and AdjustExtremity have changed the curve: the
++    // length is measured again.
++    ChFi3d_IsFarFromLength(BSpline, Wrefdeb, Wreffin, tol, aWPerLength);
++    const double aUFirst = ES.FirstParameter(), aULast = ES.LastParameter();
++    ES.SetLengthParametrization(Wrefdeb, Wrefdeb, aWPerLength, Wrefdeb, Wreffin);
++    if (ES.IsLengthParametrized() && !ES.IsPeriodic())
++    {
++      // The ends stay at the same points.
++      ES.FirstParameter(ES.ParameterFromCurve(aUFirst));
++      ES.LastParameter(ES.ParameterFromCurve(aULast));
++    }
++  }
++
+   // Temporary
+   // gp_Pnt ptgui;
+   // gp_Vec d1gui;
+diff --git a/src/ModelingAlgorithms/TKFillet/ChFiDS/ChFiDS_ElSpine.cxx b/src/ModelingAlgorithms/TKFillet/ChFiDS/ChFiDS_ElSpine.cxx
+index 6323b6d09a..6a0ca25703 100644
+--- a/src/ModelingAlgorithms/TKFillet/ChFiDS/ChFiDS_ElSpine.cxx
++++ b/src/ModelingAlgorithms/TKFillet/ChFiDS/ChFiDS_ElSpine.cxx
+@@ -29,6 +29,33 @@
+ #include <gp_Pnt.hxx>
+ #include <gp_Vec.hxx>
+ #include <Precision.hxx>
++#include <gp.hxx>
++
++#include <cmath>
++
++namespace
++{
++// 8-point Gauss-Legendre rule on [-1, 1].
++constexpr int    THE_NB_GAUSS               = 8;
++constexpr double THE_GAUSS_X[THE_NB_GAUSS] = {-0.9602898564975363,
++                                              -0.7966664774136267,
++                                              -0.5255324099163290,
++                                              -0.1834346424956498,
++                                              0.1834346424956498,
++                                              0.5255324099163290,
++                                              0.7966664774136267,
++                                              0.9602898564975363};
++constexpr double THE_GAUSS_W[THE_NB_GAUSS] = {0.1012285362903763,
++                                              0.2223810344533745,
++                                              0.3137066458778873,
++                                              0.3626837833783620,
++                                              0.3626837833783620,
++                                              0.3137066458778873,
++                                              0.2223810344533745,
++                                              0.1012285362903763};
++// Minimal number of tabulated parameters of a length parametrization.
++constexpr int THE_NB_TAB_MIN = 256;
++} // namespace
+ 
+ IMPLEMENT_STANDARD_RTTIEXT(ChFiDS_ElSpine, Adaptor3d_Curve)
+ 
+@@ -67,6 +94,19 @@ occ::handle<Adaptor3d_Curve> ChFiDS_ElSpine::ShallowCopy() const
+   aCopy->periodic             = periodic;
+   aCopy->pfirstsav            = pfirstsav;
+   aCopy->plastsav             = plastsav;
++  aCopy->myTabU               = myTabU;
++  aCopy->myTabS               = myTabS;
++  aCopy->myWRef               = myWRef;
++  aCopy->mySRef               = mySRef;
++  aCopy->myWPerLength         = myWPerLength;
++  aCopy->myUPeriod            = myUPeriod;
++  aCopy->myUFirst             = myUFirst;
++  aCopy->myULast              = myULast;
++  aCopy->myWFirst             = myWFirst;
++  aCopy->myWLast              = myWLast;
++  aCopy->myDUFirst            = myDUFirst;
++  aCopy->myDULast             = myDULast;
++  aCopy->myByLength           = myByLength;
+ 
+   return aCopy;
+ }
+@@ -110,14 +150,30 @@ GeomAbs_Shape ChFiDS_ElSpine::Continuity() const
+ 
+ int ChFiDS_ElSpine::NbIntervals(const GeomAbs_Shape S) const
+ {
+-  return curve.NbIntervals(S);
++  if (!myByLength)
++  {
++    return curve.NbIntervals(S);
++  }
++  NCollection_Sequence<double> aBreaks;
++  breaks(S, aBreaks);
++  return aBreaks.Length() - 1;
+ }
+ 
+ //=================================================================================================
+ 
+ void ChFiDS_ElSpine::Intervals(NCollection_Array1<double>& T, const GeomAbs_Shape S) const
+ {
+-  curve.Intervals(T, S);
++  if (!myByLength)
++  {
++    curve.Intervals(T, S);
++    return;
++  }
++  NCollection_Sequence<double> aBreaks;
++  breaks(S, aBreaks);
++  for (int i = 1; i <= aBreaks.Length(); ++i)
++  {
++    T(T.Lower() + i - 1) = aBreaks(i);
++  }
+ }
+ 
+ //=================================================================================================
+@@ -126,6 +182,13 @@ occ::handle<Adaptor3d_Curve> ChFiDS_ElSpine::Trim(const double First,
+                                                   const double Last,
+                                                   const double Tol) const
+ {
++  if (myByLength)
++  {
++    occ::handle<ChFiDS_ElSpine> aCopy = occ::down_cast<ChFiDS_ElSpine>(ShallowCopy());
++    aCopy->pfirst                     = First;
++    aCopy->plast                      = Last;
++    return aCopy;
++  }
+   return curve.Trim(First, Last, Tol);
+ }
+ 
+@@ -133,6 +196,11 @@ occ::handle<Adaptor3d_Curve> ChFiDS_ElSpine::Trim(const double First,
+ 
+ double ChFiDS_ElSpine::Resolution(const double R3d) const
+ {
++  if (myByLength)
++  {
++    // The speed is 1 / myWPerLength everywhere.
++    return R3d * myWPerLength;
++  }
+   return curve.Resolution(R3d);
+ }
+ 
+@@ -140,6 +208,11 @@ double ChFiDS_ElSpine::Resolution(const double R3d) const
+ 
+ GeomAbs_CurveType ChFiDS_ElSpine::GetType() const
+ {
++  if (myByLength)
++  {
++    // Line(), BSpline() etc. give the curve in its own parameter.
++    return GeomAbs_OtherCurve;
++  }
+   return curve.GetType();
+ }
+ 
+@@ -173,28 +246,106 @@ double ChFiDS_ElSpine::Period() const
+ 
+ gp_Pnt ChFiDS_ElSpine::EvalD0(const double theAbsC) const
+ {
+-  return curve.EvalD0(theAbsC);
++  if (!myByLength)
++  {
++    return curve.EvalD0(theAbsC);
++  }
++  double aDU = 0.0;
++  return curve.EvalD0(toCurve(theAbsC, aDU));
+ }
+ 
+ //=================================================================================================
+ 
++// For the point of the elspine at W, of parameter u(W) on the curve C, with
++// v = |C'| and q = 1 / myWPerLength = ds/dW:
++//   u'   = q / v
++//   u''  = -q^2 (C'.C'') / v^4
++//   u''' = -q^2 [(C''.C'' + C'.C''') / v^4 - 4 (C'.C'')^2 / v^6] u'
++
+ Geom_Curve::ResD1 ChFiDS_ElSpine::EvalD1(const double theAbsC) const
+ {
+-  return curve.EvalD1(theAbsC);
++  if (!myByLength)
++  {
++    return curve.EvalD1(theAbsC);
++  }
++  double            aDU  = 0.0;
++  Geom_Curve::ResD1 aRes = curve.EvalD1(toCurve(theAbsC, aDU));
++  const double      aV   = aRes.D1.Magnitude();
++  if (aDU > 0.0)
++  {
++    aRes.D1 *= aDU;
++  }
++  else if (aV > gp::Resolution())
++  {
++    aRes.D1 *= 1.0 / (myWPerLength * aV);
++  }
++  return aRes;
+ }
+ 
+ //=================================================================================================
+ 
+ Geom_Curve::ResD2 ChFiDS_ElSpine::EvalD2(const double theAbsC) const
+ {
+-  return curve.EvalD2(theAbsC);
++  if (!myByLength)
++  {
++    return curve.EvalD2(theAbsC);
++  }
++  double            aDU  = 0.0;
++  Geom_Curve::ResD2 aRes = curve.EvalD2(toCurve(theAbsC, aDU));
++  const double      aV   = aRes.D1.Magnitude();
++  if (aDU > 0.0)
++  {
++    aRes.D1 *= aDU;
++    aRes.D2 *= aDU * aDU;
++  }
++  else if (aV > gp::Resolution())
++  {
++    const double aQ  = 1.0 / myWPerLength;
++    const double aU1 = aQ / aV;
++    const double aU2 = -aQ * aQ * aRes.D1.Dot(aRes.D2) / (aV * aV * aV * aV);
++    const gp_Vec aC1 = aRes.D1;
++    aRes.D1          = aC1 * aU1;
++    aRes.D2          = aRes.D2 * (aU1 * aU1) + aC1 * aU2;
++  }
++  return aRes;
+ }
+ 
+ //=================================================================================================
+ 
+ Geom_Curve::ResD3 ChFiDS_ElSpine::EvalD3(const double theAbsC) const
+ {
+-  return curve.EvalD3(theAbsC);
++  if (!myByLength)
++  {
++    return curve.EvalD3(theAbsC);
++  }
++  double            aDU  = 0.0;
++  Geom_Curve::ResD3 aRes = curve.EvalD3(toCurve(theAbsC, aDU));
++  const double      aV   = aRes.D1.Magnitude();
++  if (aDU > 0.0)
++  {
++    aRes.D1 *= aDU;
++    aRes.D2 *= aDU * aDU;
++    aRes.D3 *= aDU * aDU * aDU;
++  }
++  else if (aV > gp::Resolution())
++  {
++    const double aQ   = 1.0 / myWPerLength;
++    const double aV2  = aV * aV;
++    const double aV4  = aV2 * aV2;
++    const double aDot = aRes.D1.Dot(aRes.D2);
++    const double aU1  = aQ / aV;
++    const double aU2  = -aQ * aQ * aDot / aV4;
++    const double aU3 =
++      -aQ * aQ
++      * ((aRes.D2.Dot(aRes.D2) + aRes.D1.Dot(aRes.D3)) / aV4 - 4.0 * aDot * aDot / (aV4 * aV2))
++      * aU1;
++    const gp_Vec aC1 = aRes.D1;
++    const gp_Vec aC2 = aRes.D2;
++    aRes.D1          = aC1 * aU1;
++    aRes.D2          = aC2 * (aU1 * aU1) + aC1 * aU2;
++    aRes.D3          = aRes.D3 * (aU1 * aU1 * aU1) + aC2 * (3.0 * aU1 * aU2) + aC1 * aU3;
++  }
++  return aRes;
+ }
+ 
+ //=================================================================================================
+@@ -236,7 +387,9 @@ void ChFiDS_ElSpine::SetOrigin(const double O)
+   occ::handle<Geom_BSplineCurve> bs = occ::down_cast<Geom_BSplineCurve>(curve.Curve());
+   if (!bs.IsNull())
+   {
+-    bs->SetOrigin(O, Precision::PConfusion());
++    // A length parametrization is unchanged: its table does not depend on
++    // the origin, as the periodic curve keeps its point at each parameter.
++    bs->SetOrigin(CurveParameter(O), Precision::PConfusion());
+     curve.Load(bs);
+   }
+ }
+@@ -299,6 +452,276 @@ const gp_Ax1& ChFiDS_ElSpine::VertexWithTangent(const int Index) const
+ void ChFiDS_ElSpine::SetCurve(const occ::handle<Geom_Curve>& C)
+ {
+   curve.Load(C);
++  myByLength = false;
++}
++
++//=================================================================================================
++
++void ChFiDS_ElSpine::SetLengthParametrization(const double theURef,
++                                              const double theWRef,
++                                              const double theWPerLength,
++                                              const double theUFirst,
++                                              const double theULast)
++{
++  myByLength = false;
++  if (theWPerLength <= 0.0)
++  {
++    return;
++  }
++  const double aUFirst = curve.FirstParameter();
++  myUPeriod            = curve.IsPeriodic() ? curve.Period() : 0.0;
++  const double aULast  = curve.IsPeriodic() ? aUFirst + myUPeriod : curve.LastParameter();
++  if (aULast - aUFirst <= Precision::PConfusion())
++  {
++    return;
++  }
++
++  // Tabulate the parameters at the breaks of the curve, each span divided
++  // evenly so that there are at least THE_NB_TAB_MIN of them.
++  const int                  aNbSpans = curve.NbIntervals(GeomAbs_CN);
++  NCollection_Array1<double> aBreaks(1, aNbSpans + 1);
++  curve.Intervals(aBreaks, GeomAbs_CN);
++  aBreaks(1)            = aUFirst;
++  aBreaks(aNbSpans + 1) = aULast;
++  const int aNbSub      = std::max(2, (THE_NB_TAB_MIN + aNbSpans - 1) / aNbSpans);
++  myTabU.Resize(1, aNbSpans * aNbSub + 1, false);
++  myTabS.Resize(1, aNbSpans * aNbSub + 1, false);
++  int aK = 1;
++  for (int i = 1; i <= aNbSpans; ++i)
++  {
++    for (int j = 0; j < aNbSub; ++j)
++    {
++      myTabU(aK++) = aBreaks(i) + (aBreaks(i + 1) - aBreaks(i)) * j / aNbSub;
++    }
++  }
++  myTabU(aK) = aULast;
++  myTabS(1)  = 0.0;
++  for (int i = 2; i <= myTabU.Upper(); ++i)
++  {
++    myTabS(i) = lengthFrom(i - 1, myTabU(i));
++  }
++  if (myTabS(myTabS.Upper()) <= Precision::Confusion())
++  {
++    return;
++  }
++  myWRef       = theWRef;
++  myWPerLength = theWPerLength;
++  mySRef       = lengthOf(theURef);
++  myDUFirst = myDULast = 0.0;
++  myUFirst = myULast = 0.0;
++  myByLength         = true;
++  if (myUPeriod <= 0.0)
++  {
++    // Limits strictly inside the curve, at a regular point, else none.
++    if (theUFirst > aUFirst && theUFirst < aULast)
++    {
++      const double aV = curve.EvalD1(theUFirst).D1.Magnitude();
++      if (aV > gp::Resolution())
++      {
++        myUFirst  = theUFirst;
++        myWFirst  = ParameterFromCurve(theUFirst);
++        myDUFirst = 1.0 / (theWPerLength * aV);
++      }
++    }
++    if (theULast < aULast && theULast > aUFirst)
++    {
++      const double aV = curve.EvalD1(theULast).D1.Magnitude();
++      if (aV > gp::Resolution())
++      {
++        myULast  = theULast;
++        myWLast  = ParameterFromCurve(theULast);
++        myDULast = 1.0 / (theWPerLength * aV);
++      }
++    }
++  }
++}
++
++//=================================================================================================
++
++double ChFiDS_ElSpine::toCurve(const double theW, double& theDU) const
++{
++  theDU = 0.0;
++  if (myDUFirst > 0.0 && theW < myWFirst)
++  {
++    theDU = myDUFirst;
++    return myUFirst + (theW - myWFirst) * myDUFirst;
++  }
++  if (myDULast > 0.0 && theW > myWLast)
++  {
++    theDU = myDULast;
++    return myULast + (theW - myWLast) * myDULast;
++  }
++  return CurveParameter(theW);
++}
++
++//=================================================================================================
++
++void ChFiDS_ElSpine::breaks(const GeomAbs_Shape theS, NCollection_Sequence<double>& theBreaks) const
++{
++  // The length parametrization of a regular curve is as smooth as the
++  // curve, so the breaks are those of the curve, reparametrized, plus the
++  // limits of the length parametrization, where W is only C1 in U.
++  const int                  aNb = curve.NbIntervals(theS);
++  NCollection_Array1<double> aT(1, aNb + 1);
++  curve.Intervals(aT, theS);
++  const bool isC2 = theS >= GeomAbs_C2;
++  for (int i = 1; i <= aNb + 1; ++i)
++  {
++    const double aW = ParameterFromCurve(aT(i));
++    if (isC2 && myDUFirst > 0.0 && i > 1 && theBreaks.Last() < myWFirst && aW > myWFirst)
++    {
++      theBreaks.Append(myWFirst);
++    }
++    if (isC2 && myDULast > 0.0 && i > 1 && theBreaks.Last() < myWLast && aW > myWLast)
++    {
++      theBreaks.Append(myWLast);
++    }
++    theBreaks.Append(aW);
++  }
++}
++
++//=================================================================================================
++
++bool ChFiDS_ElSpine::IsLengthParametrized() const
++{
++  return myByLength;
++}
++
++//=================================================================================================
++
++double ChFiDS_ElSpine::lengthFrom(const int theIndex, const double theU) const
++{
++  // myTabS(theIndex) plus the signed length from myTabU(theIndex) to theU.
++  const double aU0   = myTabU(theIndex);
++  const double aHalf = 0.5 * (theU - aU0);
++  const double aMid  = aU0 + aHalf;
++  double       aSum  = 0.0;
++  for (int i = 0; i < THE_NB_GAUSS; ++i)
++  {
++    aSum += THE_GAUSS_W[i] * curve.EvalD1(aMid + aHalf * THE_GAUSS_X[i]).D1.Magnitude();
++  }
++  return myTabS(theIndex) + aHalf * aSum;
++}
++
++//=================================================================================================
++
++double ChFiDS_ElSpine::lengthOf(const double theU) const
++{
++  const int aLow = myTabU.Lower(), aUp = myTabU.Upper();
++  double    aU = theU, aShift = 0.0;
++  if (myUPeriod > 0.0)
++  {
++    const double aNb = std::floor((theU - myTabU(aLow)) / myUPeriod);
++    aU               = theU - aNb * myUPeriod;
++    aShift           = aNb * myTabS(aUp);
++  }
++  // Last tabulated parameter not above aU, among all but the last one.
++  int i0 = aLow, i1 = aUp - 1;
++  while (i0 < i1)
++  {
++    const int aMid = (i0 + i1 + 1) / 2;
++    if (myTabU(aMid) <= aU)
++    {
++      i0 = aMid;
++    }
++    else
++    {
++      i1 = aMid - 1;
++    }
++  }
++  return aShift + lengthFrom(i0, aU);
++}
++
++//=================================================================================================
++
++double ChFiDS_ElSpine::ParameterFromCurve(const double theU) const
++{
++  if (!myByLength)
++  {
++    return theU;
++  }
++  if (myDUFirst > 0.0 && theU < myUFirst)
++  {
++    return myWFirst + (theU - myUFirst) / myDUFirst;
++  }
++  if (myDULast > 0.0 && theU > myULast)
++  {
++    return myWLast + (theU - myULast) / myDULast;
++  }
++  return myWRef + (lengthOf(theU) - mySRef) * myWPerLength;
++}
++
++//=================================================================================================
++
++double ChFiDS_ElSpine::CurveParameter(const double theW) const
++{
++  if (!myByLength)
++  {
++    return theW;
++  }
++  if (myDUFirst > 0.0 && theW < myWFirst)
++  {
++    return myUFirst + (theW - myWFirst) * myDUFirst;
++  }
++  if (myDULast > 0.0 && theW > myWLast)
++  {
++    return myULast + (theW - myWLast) * myDULast;
++  }
++  const int aLow = myTabS.Lower(), aUp = myTabS.Upper();
++  double    aS = mySRef + (theW - myWRef) / myWPerLength, aShift = 0.0;
++  if (myUPeriod > 0.0)
++  {
++    const double aNb = std::floor(aS / myTabS(aUp));
++    aS -= aNb * myTabS(aUp);
++    aShift = aNb * myUPeriod;
++  }
++  // Last tabulated length not above aS, among all but the last one.
++  int i0 = aLow, i1 = aUp - 1;
++  while (i0 < i1)
++  {
++    const int aMid = (i0 + i1 + 1) / 2;
++    if (myTabS(aMid) <= aS)
++    {
++      i0 = aMid;
++    }
++    else
++    {
++      i1 = aMid - 1;
++    }
++  }
++  // Newton from the linear interpolation; when aS is within the table, the
++  // root is kept inside its bracket (bisecting if a step leaves it).
++  const double aUa = myTabU(i0), aUb = myTabU(i0 + 1);
++  const double aSa = myTabS(i0), aSb = myTabS(i0 + 1);
++  const bool   isInside = aS >= aSa && aS <= aSb;
++  const double aTolS    = 1.e-14 * std::max(1.0, myTabS(aUp));
++  double       aU       = aUa + (aUb - aUa) * (aS - aSa) / (aSb - aSa);
++  double       aLo = aUa, aHi = aUb;
++  for (int anIter = 0; anIter < 50; ++anIter)
++  {
++    const double aF = lengthFrom(i0, aU) - aS;
++    if (std::abs(aF) <= aTolS)
++    {
++      break;
++    }
++    if (isInside)
++    {
++      (aF > 0.0 ? aHi : aLo) = aU;
++    }
++    const double aV    = curve.EvalD1(aU).D1.Magnitude();
++    double       aNext = aV > gp::Resolution() ? aU - aF / aV : 0.5 * (aLo + aHi);
++    if (isInside && (aNext <= aLo || aNext >= aHi))
++    {
++      aNext = 0.5 * (aLo + aHi);
++    }
++    const bool isConverged = std::abs(aNext - aU) <= 1.e-15 * (1.0 + std::abs(aU));
++    aU                     = aNext;
++    if (isConverged)
++    {
++      break;
++    }
++  }
++  return aU + aShift;
+ }
+ 
+ //=================================================================================================
+diff --git a/src/ModelingAlgorithms/TKFillet/ChFiDS/ChFiDS_ElSpine.hxx b/src/ModelingAlgorithms/TKFillet/ChFiDS/ChFiDS_ElSpine.hxx
+index 6b7625fa89..f969e5a7b9 100644
+--- a/src/ModelingAlgorithms/TKFillet/ChFiDS/ChFiDS_ElSpine.hxx
++++ b/src/ModelingAlgorithms/TKFillet/ChFiDS/ChFiDS_ElSpine.hxx
+@@ -120,8 +120,37 @@ public:
+ 
+   Standard_EXPORT void AddVertexWithTangent(const gp_Ax1& anAx1);
+ 
++  //! Sets the curve; the parameter of the elspine is then the parameter of C.
+   Standard_EXPORT void SetCurve(const occ::handle<Geom_Curve>& C);
+ 
++  //! Makes the parameter of the elspine follow the length along its curve,
++  //! the curve itself being kept as it is: the point at parameter W is the
++  //! point of the curve whose signed length from the point at curve
++  //! parameter theURef is (W - theWRef) / theWPerLength. Derivatives are
++  //! those of the curve so reparametrized. A periodic curve stays periodic,
++  //! its period in W being its length times theWPerLength.
++  //! On a curve which is not periodic, the parametrization by length is
++  //! limited to the curve parameters [theUFirst, theULast]: beyond them W
++  //! stays proportional to the curve parameter, with the derivative it has
++  //! at theUFirst or theULast, so that W is C1 in the curve parameter.
++  //! SetCurve() cancels it.
++  Standard_EXPORT void SetLengthParametrization(const double theURef,
++                                                const double theWRef,
++                                                const double theWPerLength,
++                                                const double theUFirst,
++                                                const double theULast);
++
++  //! Returns true if SetLengthParametrization() is in effect.
++  Standard_EXPORT bool IsLengthParametrized() const;
++
++  //! Returns the parameter of the elspine at the point of parameter theU on
++  //! its curve (theU itself if the elspine is not length parametrized).
++  Standard_EXPORT double ParameterFromCurve(const double theU) const;
++
++  //! Returns the parameter on the curve of the point of parameter theW of the
++  //! elspine (theW itself if the elspine is not length parametrized).
++  Standard_EXPORT double CurveParameter(const double theW) const;
++
+   Standard_EXPORT const occ::handle<ChFiDS_SurfData>& Previous() const;
+ 
+   Standard_EXPORT occ::handle<ChFiDS_SurfData>& ChangePrevious();
+@@ -159,6 +188,32 @@ private:
+   bool                         periodic;
+   double                       pfirstsav;
+   double                       plastsav;
++
++  // Length parametrization: the signed length from myTabU(1) is tabulated at
++  // the parameters myTabU (as myTabS) and integrated by Gauss between them.
++  double lengthFrom(const int theIndex, const double theU) const;
++  double lengthOf(const double theU) const;
++  // Parameter on the curve of theW; theDU is dU/dW where it is constant
++  // (beyond the limits of the length parametrization), 0 elsewhere.
++  double toCurve(const double theW, double& theDU) const;
++  // Breaks of continuity theS, in W.
++  void   breaks(const GeomAbs_Shape theS, NCollection_Sequence<double>& theBreaks) const;
++
++  NCollection_Array1<double> myTabU;
++  NCollection_Array1<double> myTabS;
++  double                     myWRef       = 0.0;
++  double                     mySRef       = 0.0;
++  double                     myWPerLength = 1.0;
++  double                     myUPeriod    = 0.0;
++  // Limits of the length parametrization (curve and elspine parameters)
++  // and dU/dW beyond them.
++  double                     myUFirst     = 0.0;
++  double                     myULast      = 0.0;
++  double                     myWFirst     = 0.0;
++  double                     myWLast      = 0.0;
++  double                     myDUFirst    = 0.0;
++  double                     myDULast     = 0.0;
++  bool                       myByLength   = false;
+ };
+ 
+ #endif // _ChFiDS_ElSpine_HeaderFile
 -- 
 2.50.1 (Apple Git-155)
 

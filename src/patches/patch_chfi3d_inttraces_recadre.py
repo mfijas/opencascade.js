@@ -44,6 +44,7 @@ PATCHED_SHA256 = "fdf71e0ae2f0698a36d6322997595be204e601c0f6627b115e05f6656921af
 # "already patched" here (patch_chfi3d_elspine_arclength.py).
 LATER_PATCHED_SHA256 = (
     "7f19a0744ca21cbf2ecca3440116d6c2725a5ae8162c30bd836587ef66ae44f2",
+    "b9acf68a4a73da4943eb882238feae6bf98f8cc311f9331757fd4189346ab115",
 )
 
 # (anchor, replacement) — every anchor must match exactly once.
