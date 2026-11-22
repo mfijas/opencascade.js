@@ -746,6 +746,8 @@ step_apply_patches() {
   "$OCJS_PYTHON" src/patches/patch_nurbsconvert_mesh_only_face.py
   echo "  Applying ChFi3d_IntTraces periodic-parameter patch..."
   "$OCJS_PYTHON" src/patches/patch_chfi3d_inttraces_recadre.py
+  echo "  Applying ChFi3d elspine arc-length patch..."
+  "$OCJS_PYTHON" src/patches/patch_chfi3d_elspine_arclength.py
   echo "  Applying offset-surface D2 regular-point patch..."
   "$OCJS_PYTHON" src/patches/patch_offset_surface_d2_regular.py
   echo "  Applying strict-link symbol patches..."

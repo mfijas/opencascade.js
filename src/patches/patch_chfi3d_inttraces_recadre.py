@@ -40,6 +40,11 @@ import sys
 # SHA256 of the pristine upstream file (OCCT b8f597c677, blob 2fe42a0028).
 PRISTINE_SHA256 = "2d7e273dd053c3108030659866e3277c568766a27ac584c26608de77d4125f25"
 PATCHED_SHA256 = "fdf71e0ae2f0698a36d6322997595be204e601c0f6627b115e05f6656921af99"
+# The file once later patches to it have run on top of this one, also
+# "already patched" here (patch_chfi3d_elspine_arclength.py).
+LATER_PATCHED_SHA256 = (
+    "7f19a0744ca21cbf2ecca3440116d6c2725a5ae8162c30bd836587ef66ae44f2",
+)
 
 # (anchor, replacement) — every anchor must match exactly once.
 REPLACEMENTS = (
@@ -78,7 +83,7 @@ def patch(filepath: str) -> bool:
         content = f.read()
 
     actual = hashlib.sha256(content.encode("utf-8")).hexdigest()
-    if actual == PATCHED_SHA256:
+    if actual == PATCHED_SHA256 or actual in LATER_PATCHED_SHA256:
         print(f"Already patched: {filepath}")
         return True
     if actual != PRISTINE_SHA256:

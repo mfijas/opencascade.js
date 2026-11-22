@@ -1,0 +1,151 @@
+From 82f2ee5175987d54b2e0c693393991b9435aef7b Mon Sep 17 00:00:00 2001
+From: mfijas <michal.fijas@gmail.com>
+Date: Sun, 22 Nov 2026 01:55:33 +0100
+Subject: [PATCH] Modeling - Parametrize a fillet's elspine by arc length when
+ its edges are not
+
+ChFi3d_PerformElSpine maps the knots of the concatenated spine edge
+curves linearly onto the spine's abscissa range, so the guide point at W
+is only near the spine point at abscissa W if the edge curves run at a
+near-constant parametric speed. Edges from surface intersection often do
+not: a closed intersection edge whose speed varies from 11.7 to 211 put
+the guide 4 mm ahead of the spine within 0.5 mm of the start. The walking
+then stopped short off any restriction, crawled on at a tiny step and
+failed with ChFiDS_TwistedSurface, or with ChFiDS_Error.
+
+After the extensions past the stripe's ends are made, if the parameter of
+the spine's part drifts from its arc length by more than 1% of its
+length, replace the curve, extensions included, with an
+Approx_CurvilinearParameter approximation scaled so that the spine's ends
+keep their places. Doing it after the extensions keeps their shape, which
+ExtendCurveToPoint takes from the end derivatives. Curves parametrized
+close to arc length are untouched.
+---
+ .../TKFillet/ChFi3d/ChFi3d_Builder_0.cxx      | 97 +++++++++++++++++++
+ 1 file changed, 97 insertions(+)
+
+diff --git a/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_0.cxx b/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_0.cxx
+index 2fe42a0028..69a2d631a9 100644
+--- a/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_0.cxx
++++ b/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_0.cxx
+@@ -22,6 +22,8 @@
+ 
+ #include <AppParCurves_MultiBSpCurve.hxx>
+ #include <Approx_SameParameter.hxx>
++#include <Approx_CurvilinearParameter.hxx>
++#include <GCPnts_AbscissaPoint.hxx>
+ #include <BRepLib.hxx>
+ #include <BRepTools.hxx>
+ #include <BRepTopAdaptor_HVertex.hxx>
+@@ -4792,6 +4794,93 @@ static bool GoodExt(const occ::handle<Geom_Curve>& C,
+   return true;
+ }
+ 
++//=======================================================================
++// function : ChFi3d_ArcLengthElSpine
++// purpose  : The parameter of an elspine has to follow the abscissa of the
++//            spine: PerformElSpine maps the knots of the concatenated edge
++//            curves linearly onto the spine's abscissa range, so the guide
++//            point at W is only near the spine point at abscissa W if the
++//            curves are parametrized nearly proportionally to arc length.
++//            Curves from surface intersection often are not (the parametric
++//            speed of a closed intersection edge can vary 20 times along
++//            it), and the walking then follows a guide which runs ahead of,
++//            then stalls behind, the spine by millimetres, and fails
++//            (TwistedSurface after an endless crawl, or Error).
++//            If the parameter of theCurve on [theWFirst, theWLast] (the
++//            spine's part) drifts from its arc length by more than 1% of
++//            that length, theCurve, extensions included, is replaced by an
++//            approximation parametrized by its arc length, scaled so that
++//            theWFirst and theWLast keep their places, and theFirst and
++//            theLast (parameters on theCurve) are moved to the same points
++//            on the new curve. Returns false if theCurve is kept.
++//            It runs after the extensions are made, so that their shape,
++//            which depends on the derivatives at the ends, stays as it was.
++//=======================================================================
++static bool ChFi3d_ArcLengthElSpine(occ::handle<Geom_BSplineCurve>& theCurve,
++                                    const double                    theWFirst,
++                                    const double                    theWLast,
++                                    double&                         theFirst,
++                                    double&                         theLast,
++                                    const double                    theTol)
++{
++  if (theWLast - theWFirst <= gp::Resolution())
++  {
++    return false;
++  }
++  GeomAdaptor_Curve aGAC(theCurve);
++  // Largest distance between the normalized parameter and the normalized
++  // abscissa on the spine's part, sampled on a grid.
++  const int                  aNbSamples = 200;
++  NCollection_Array1<double> anAbscissa(0, aNbSamples);
++  anAbscissa(0) = 0.;
++  for (int i = 1; i <= aNbSamples; ++i)
++  {
++    const double aT0 = theWFirst + (theWLast - theWFirst) * (i - 1) / aNbSamples;
++    const double aT1 = theWFirst + (theWLast - theWFirst) * i / aNbSamples;
++    anAbscissa(i)    = anAbscissa(i - 1) + GCPnts_AbscissaPoint::Length(aGAC, aT0, aT1);
++  }
++  const double aLength = anAbscissa(aNbSamples);
++  if (aLength <= theTol)
++  {
++    return false;
++  }
++  double aDrift = 0.;
++  for (int i = 1; i < aNbSamples; ++i)
++  {
++    aDrift = std::max(aDrift, std::abs(anAbscissa(i) / aLength - double(i) / aNbSamples));
++  }
++  if (aDrift < 0.01)
++  {
++    return false;
++  }
++
++  occ::handle<GeomAdaptor_Curve> aHCurve = new GeomAdaptor_Curve(theCurve);
++  Approx_CurvilinearParameter    anApprox(aHCurve, theTol, GeomAbs_C2, 14, 1000);
++  if (!anApprox.IsDone() || !anApprox.HasResult())
++  {
++    return false;
++  }
++  occ::handle<Geom_BSplineCurve> aNew = anApprox.Curve3d();
++
++  // The new parameter of a point at abscissa s from the curve's start is
++  // theWFirst + aScale * (s - s(theWFirst)), aScale making theWLast land at
++  // theWLast.
++  const double aC0     = theCurve->FirstParameter();
++  const double aS0     = GCPnts_AbscissaPoint::Length(aGAC, aC0, theWFirst);
++  const double aTotal  = GCPnts_AbscissaPoint::Length(aGAC, aC0, theCurve->LastParameter());
++  const double aScale  = (theWLast - theWFirst) / aLength;
++  const double aSFirst = GCPnts_AbscissaPoint::Length(aGAC, aC0, theFirst);
++  const double aSLast  = GCPnts_AbscissaPoint::Length(aGAC, aC0, theLast);
++
++  NCollection_Array1<double> aKnots(aNew->Knots());
++  BSplCLib::Reparametrize(theWFirst - aScale * aS0, theWFirst + aScale * (aTotal - aS0), aKnots);
++  aNew->SetKnots(aKnots);
++  theFirst = theWFirst + aScale * (aSFirst - aS0);
++  theLast  = theWFirst + aScale * (aSLast - aS0);
++  theCurve = aNew;
++  return true;
++}
++
+ //=================================================================================================
+ 
+ Standard_EXPORT void ChFi3d_PerformElSpine(occ::handle<ChFiDS_ElSpine>& HES,
+@@ -5179,6 +5268,14 @@ Standard_EXPORT void ChFi3d_PerformElSpine(occ::handle<ChFiDS_ElSpine>& HES,
+     LocalWL = BSpline->LastParameter();
+   }
+   //
++  // Parametrization by arc length, if the edge curves are far from it.
++  if (ChFi3d_ArcLengthElSpine(BSpline, Wrefdeb, Wreffin, WF, WL, tol))
++  {
++    LocalWF = BSpline->FirstParameter();
++    LocalWL = BSpline->LastParameter();
++    caredeb = carefin = 0;
++  }
++  //
+   // Reparametrisation et segmentation sur le domaine de la Spine.
+   if (std::abs(BSpline->FirstParameter() - WF) < tol)
+   {
+-- 
+2.50.1 (Apple Git-155)
+

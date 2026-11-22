@@ -18,3 +18,4 @@ the local carrier is removed.
 | Patch | Upstream | Status |
 | --- | --- | --- |
 | [`occt-geom2dgcc-circ2dtancengeo-uninitialised-index`](occt-geom2dgcc-circ2dtancengeo-uninitialised-index.md) | [Open-Cascade-SAS/OCCT](https://github.com/Open-Cascade-SAS/OCCT) | Prepared, not submitted |
+| [`occt-chfi3d-elspine-arclength`](occt-chfi3d-elspine-arclength.md) | [Open-Cascade-SAS/OCCT](https://github.com/Open-Cascade-SAS/OCCT) | Prepared, not submitted |
