@@ -19,3 +19,4 @@ the local carrier is removed.
 | --- | --- | --- |
 | [`occt-geom2dgcc-circ2dtancengeo-uninitialised-index`](occt-geom2dgcc-circ2dtancengeo-uninitialised-index.md) | [Open-Cascade-SAS/OCCT](https://github.com/Open-Cascade-SAS/OCCT) | Prepared, not submitted |
 | [`occt-chfi3d-elspine-arclength`](occt-chfi3d-elspine-arclength.md) | [Open-Cascade-SAS/OCCT](https://github.com/Open-Cascade-SAS/OCCT) | Prepared, not submitted |
+| [`occt-extrema-parallel-circles`](occt-extrema-parallel-circles.md) | [Open-Cascade-SAS/OCCT](https://github.com/Open-Cascade-SAS/OCCT) | Prepared, not submitted |

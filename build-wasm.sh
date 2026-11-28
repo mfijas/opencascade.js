@@ -750,6 +750,8 @@ step_apply_patches() {
   "$OCJS_PYTHON" src/patches/patch_chfi3d_elspine_arclength.py
   echo "  Applying offset-surface D2 regular-point patch..."
   "$OCJS_PYTHON" src/patches/patch_offset_surface_d2_regular.py
+  echo "  Applying Extrema_ExtCC parallel-circles patch..."
+  "$OCJS_PYTHON" src/patches/patch_extrema_parallel_circles.py
   echo "  Applying strict-link symbol patches..."
   "$OCJS_PYTHON" src/patches/patch_strict_link_symbols.py
   _ensure_standard_version_hxx
