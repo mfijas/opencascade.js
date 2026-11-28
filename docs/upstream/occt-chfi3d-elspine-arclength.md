@@ -4,7 +4,10 @@
 - **Affected files**: `src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_0.cxx` (`ChFi3d_PerformElSpine`),
   `src/ModelingAlgorithms/TKFillet/ChFiDS/ChFiDS_ElSpine.hxx`/`.cxx`
 - **Affected versions**: the 8.0.1 tag `b8f597c677`.
-- **Patch**: [`occt-chfi3d-elspine-arclength.patch`](occt-chfi3d-elspine-arclength.patch)
+- **Patch**: [`occt-chfi3d-elspine-arclength.patch`](occt-chfi3d-elspine-arclength.patch), against master
+  `4dbfdcc448`: the 8.0.1 commit with one conflict resolved, where master's #1501 changed when a
+  periodic elspine's closure knot is removed (that removal now goes through the guarded
+  `ChFi3d_RemoveKnot`). Built and tested on 8.0.1 only, not yet on master.
 - **Local carrier**: `src/patches/patch_chfi3d_elspine_arclength.py`, applied by
   `nx run ocjs:apply-patches` after `patch_chfi3d_inttraces_recadre.py` (which edits
   `ChFi3d_Builder_0.cxx` too; this patch starts from its result). Remove it once an OCCT

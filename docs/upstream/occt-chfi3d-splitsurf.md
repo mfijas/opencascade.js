@@ -7,7 +7,10 @@
   elspine patch. It applies alone on `b8f597c677`.
 - **Local carrier**: part of `src/patches/patch_chfi3d_elspine_arclength.py` (item 3), since the
   elspine patch is what exposed it here.
-- **Status**: prepared, **not submitted**.
+- **Status**: **fixed upstream** on master by `3f3d32d9f3` ("Fix continuity, tolerance and
+  feature construction", #1620, 2026-10-13), which tests the squared distance between the isos
+  the same way; not in 8.0.1. Nothing to submit: drop the carrier's item 3 once a release with
+  #1620 is pinned.
 
 ## Summary
 

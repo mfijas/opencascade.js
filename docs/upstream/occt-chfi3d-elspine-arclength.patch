@@ -1,6 +1,6 @@
-From 16f36dcad61bf8df93e4e7b7d0a0eabac47b179a Mon Sep 17 00:00:00 2001
+From df9c8d153365e8d4527f81801b1716d838de2543 Mon Sep 17 00:00:00 2001
 From: mfijas <michal.fijas@gmail.com>
-Date: Sun, 22 Nov 2026 13:41:31 +0100
+Date: Sun, 22 Nov 2026 15:33:31 +0100
 Subject: [PATCH] Modeling - Make a fillet's elspine follow the spine's
  abscissa exactly
 
@@ -32,6 +32,8 @@ are kept.
 
 DRAW tests/blend, tests/chamfer and 65 other fillet/chamfer cases: no
 regressions, bug25206 and chamfer dist_angle A1 improve. GTests pass.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../TKFillet/ChFi3d/ChFi3d_Builder_0.cxx      | 177 ++++++-
  .../TKFillet/ChFiDS/ChFiDS_ElSpine.cxx        | 437 +++++++++++++++++-
@@ -39,10 +41,10 @@ regressions, bug25206 and chamfer dist_angle A1 improve. GTests pass.
  3 files changed, 659 insertions(+), 10 deletions(-)
 
 diff --git a/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_0.cxx b/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_0.cxx
-index 2fe42a0028..2050de9e1e 100644
+index e0000ef57d..f4ebcdb1c0 100644
 --- a/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_0.cxx
 +++ b/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_0.cxx
-@@ -22,6 +22,7 @@
+@@ -31,6 +31,7 @@
  
  #include <AppParCurves_MultiBSpCurve.hxx>
  #include <Approx_SameParameter.hxx>
@@ -50,7 +52,7 @@ index 2fe42a0028..2050de9e1e 100644
  #include <BRepLib.hxx>
  #include <BRepTools.hxx>
  #include <BRepTopAdaptor_HVertex.hxx>
-@@ -4792,6 +4793,153 @@ static bool GoodExt(const occ::handle<Geom_Curve>& C,
+@@ -4933,6 +4934,153 @@ static bool GoodExt(const occ::handle<Geom_Curve>& C,
    return true;
  }
  
@@ -203,8 +205,8 @@ index 2fe42a0028..2050de9e1e 100644
 +
  //=================================================================================================
  
- Standard_EXPORT void ChFi3d_PerformElSpine(occ::handle<ChFiDS_ElSpine>& HES,
-@@ -5212,6 +5360,13 @@ Standard_EXPORT void ChFi3d_PerformElSpine(occ::handle<ChFiDS_ElSpine>& HES,
+ static bool ChFi3d_IsG2Closed(const occ::handle<Geom_Curve>& theCurve, const double theTolerance)
+@@ -5363,6 +5511,13 @@ Standard_EXPORT void ChFi3d_PerformElSpine(occ::handle<ChFiDS_ElSpine>& HES,
      }
    }
    //
@@ -218,7 +220,7 @@ index 2fe42a0028..2050de9e1e 100644
    int fk, lk, MultMax, ii;
    // Deformation eventuelle pour rendre la spine C2.
    // ou C3 pour des approx C2
-@@ -5259,12 +5414,12 @@ Standard_EXPORT void ChFi3d_PerformElSpine(occ::handle<ChFiDS_ElSpine>& HES,
+@@ -5410,12 +5565,12 @@ Standard_EXPORT void ChFi3d_PerformElSpine(occ::handle<ChFiDS_ElSpine>& HES,
    {
      if (BSpline->Multiplicity(ii) > MultMax)
      {
@@ -233,16 +235,16 @@ index 2fe42a0028..2050de9e1e 100644
      }
    }
    // elspine periodic => BSpline Periodic
-@@ -5276,7 +5431,7 @@ Standard_EXPORT void ChFi3d_PerformElSpine(occ::handle<ChFiDS_ElSpine>& HES,
-       // modified by NIZNHY-PKV Fri Dec 10 12:20:22 2010ft
-       if (iToApproxByC2)
+@@ -5430,7 +5585,7 @@ Standard_EXPORT void ChFi3d_PerformElSpine(occ::handle<ChFiDS_ElSpine>& HES,
+       BSpline->SetPeriodic();
+       if (shouldSmoothClosure)
        {
--        Bof = BSpline->RemoveKnot(1, MultMax, std::abs(WL - WF) / 10);
+-        BSpline->RemoveKnot(1, MultMax, std::abs(WL - WF) / 10);
 +        ChFi3d_RemoveKnot(BSpline, 1, MultMax, std::abs(WL - WF) / 10, isFarFromLength);
        }
-       // Bof = BSpline->RemoveKnot(1, MultMax, std::abs(WL-WF)/10);
-       // modified by NIZNHY-PKV Mon Dec 13 14:12:54 2010t
-@@ -5320,6 +5475,22 @@ Standard_EXPORT void ChFi3d_PerformElSpine(occ::handle<ChFiDS_ElSpine>& HES,
+     }
+   }
+@@ -5472,6 +5627,22 @@ Standard_EXPORT void ChFi3d_PerformElSpine(occ::handle<ChFiDS_ElSpine>& HES,
    // Le Resultat
    ES.SetCurve(BSpline);
  
@@ -266,10 +268,10 @@ index 2fe42a0028..2050de9e1e 100644
    // gp_Pnt ptgui;
    // gp_Vec d1gui;
 diff --git a/src/ModelingAlgorithms/TKFillet/ChFiDS/ChFiDS_ElSpine.cxx b/src/ModelingAlgorithms/TKFillet/ChFiDS/ChFiDS_ElSpine.cxx
-index 6323b6d09a..6a0ca25703 100644
+index c3248cdbb5..58c8f25972 100644
 --- a/src/ModelingAlgorithms/TKFillet/ChFiDS/ChFiDS_ElSpine.cxx
 +++ b/src/ModelingAlgorithms/TKFillet/ChFiDS/ChFiDS_ElSpine.cxx
-@@ -29,6 +29,33 @@
+@@ -38,6 +38,33 @@
  #include <gp_Pnt.hxx>
  #include <gp_Vec.hxx>
  #include <Precision.hxx>
@@ -303,7 +305,7 @@ index 6323b6d09a..6a0ca25703 100644
  
  IMPLEMENT_STANDARD_RTTIEXT(ChFiDS_ElSpine, Adaptor3d_Curve)
  
-@@ -67,6 +94,19 @@ occ::handle<Adaptor3d_Curve> ChFiDS_ElSpine::ShallowCopy() const
+@@ -76,6 +103,19 @@ occ::handle<Adaptor3d_Curve> ChFiDS_ElSpine::ShallowCopy() const
    aCopy->periodic             = periodic;
    aCopy->pfirstsav            = pfirstsav;
    aCopy->plastsav             = plastsav;
@@ -323,7 +325,7 @@ index 6323b6d09a..6a0ca25703 100644
  
    return aCopy;
  }
-@@ -110,14 +150,30 @@ GeomAbs_Shape ChFiDS_ElSpine::Continuity() const
+@@ -119,14 +159,30 @@ GeomAbs_Shape ChFiDS_ElSpine::Continuity() const
  
  int ChFiDS_ElSpine::NbIntervals(const GeomAbs_Shape S) const
  {
@@ -356,7 +358,7 @@ index 6323b6d09a..6a0ca25703 100644
  }
  
  //=================================================================================================
-@@ -126,6 +182,13 @@ occ::handle<Adaptor3d_Curve> ChFiDS_ElSpine::Trim(const double First,
+@@ -135,6 +191,13 @@ occ::handle<Adaptor3d_Curve> ChFiDS_ElSpine::Trim(const double First,
                                                    const double Last,
                                                    const double Tol) const
  {
@@ -370,7 +372,7 @@ index 6323b6d09a..6a0ca25703 100644
    return curve.Trim(First, Last, Tol);
  }
  
-@@ -133,6 +196,11 @@ occ::handle<Adaptor3d_Curve> ChFiDS_ElSpine::Trim(const double First,
+@@ -142,6 +205,11 @@ occ::handle<Adaptor3d_Curve> ChFiDS_ElSpine::Trim(const double First,
  
  double ChFiDS_ElSpine::Resolution(const double R3d) const
  {
@@ -382,7 +384,7 @@ index 6323b6d09a..6a0ca25703 100644
    return curve.Resolution(R3d);
  }
  
-@@ -140,6 +208,11 @@ double ChFiDS_ElSpine::Resolution(const double R3d) const
+@@ -149,6 +217,11 @@ double ChFiDS_ElSpine::Resolution(const double R3d) const
  
  GeomAbs_CurveType ChFiDS_ElSpine::GetType() const
  {
@@ -394,7 +396,7 @@ index 6323b6d09a..6a0ca25703 100644
    return curve.GetType();
  }
  
-@@ -173,28 +246,106 @@ double ChFiDS_ElSpine::Period() const
+@@ -182,28 +255,106 @@ double ChFiDS_ElSpine::Period() const
  
  gp_Pnt ChFiDS_ElSpine::EvalD0(const double theAbsC) const
  {
@@ -505,7 +507,7 @@ index 6323b6d09a..6a0ca25703 100644
  }
  
  //=================================================================================================
-@@ -236,7 +387,9 @@ void ChFiDS_ElSpine::SetOrigin(const double O)
+@@ -245,7 +396,9 @@ void ChFiDS_ElSpine::SetOrigin(const double O)
    occ::handle<Geom_BSplineCurve> bs = occ::down_cast<Geom_BSplineCurve>(curve.Curve());
    if (!bs.IsNull())
    {
@@ -516,7 +518,7 @@ index 6323b6d09a..6a0ca25703 100644
      curve.Load(bs);
    }
  }
-@@ -299,6 +452,276 @@ const gp_Ax1& ChFiDS_ElSpine::VertexWithTangent(const int Index) const
+@@ -308,6 +461,276 @@ const gp_Ax1& ChFiDS_ElSpine::VertexWithTangent(const int Index) const
  void ChFiDS_ElSpine::SetCurve(const occ::handle<Geom_Curve>& C)
  {
    curve.Load(C);
