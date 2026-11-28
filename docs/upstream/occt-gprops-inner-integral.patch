@@ -1,0 +1,779 @@
+From 076320b5d81ac16d0e6998b527a19d6138ed5348 Mon Sep 17 00:00:00 2001
+From: mfijas <michal.fijas@gmail.com>
+Date: Sat, 28 Nov 2026 22:59:33 +0100
+Subject: [PATCH] Modeling - Refine the inner integral of the adaptive Gauss
+ rule for properties
+
+BRepGProp_Gauss::Compute, with a tolerance, integrates each face along
+its boundary (L) and, at each boundary point, across the face (U). The U
+integral was never refined: its tolerance EpsU was never set, its error
+was computed on the first L pass only, and the error handed on to the L
+integral was reset at each point and overwritten by the second pass. A
+face whose U integral the first rule misses came out wrong at any
+tolerance, with a small error reported: the side of a prism over an
+ellipse, one closed edge, was 0.65 % low.
+
+U's tolerance is now the face's share, both rules run on both L passes,
+and the L error takes the largest U error along each interval.
+
+42 DRAW reference values had been recorded with the old rule, 1 to 25 %
+off; each new value agrees with the rule at 1e-9 and, where the default
+rule disagrees, with the area of a fine triangulation.
+
+AdaptiveVolumeProperties_Cylinder now bounds the centre at 1e-10, not
+1e-12: one rule over the side's whole period put it on the axis to
+round-off, and the side is now subdivided to the tolerance.
+
+Tests: GTest BRepGPropTest.Tolerance_EllipticPrismConverges,
+bugs/modalg_8/bug_gprops_elliptic_prism.
+---
+ .../TKTopAlgo/BRepGProp/BRepGProp_Gauss.cxx   | 30 +++++++----
+ .../TKTopAlgo/GTests/BRepGProp_Test.cxx       | 52 ++++++++++++++++++-
+ tests/blend/buildevol/F1                      |  2 +-
+ tests/blend/buildevol/F4                      |  2 +-
+ tests/blend/simple/J6                         |  2 +-
+ tests/blend/simple/J8                         |  2 +-
+ tests/boolean/removefeatures/C6               |  2 +-
+ tests/boolean/removefeatures/C7               |  2 +-
+ tests/boolean/removefeatures/C8               |  2 +-
+ tests/boolean/removefeatures/C9               |  2 +-
+ tests/boolean/removefeatures/D1               |  2 +-
+ tests/boolean/removefeatures/D2               |  2 +-
+ tests/boolean/removefeatures/D4               |  2 +-
+ tests/boolean/removefeatures/D5               |  2 +-
+ tests/boolean/removefeatures/D6               |  2 +-
+ tests/boolean/removefeatures/G2               |  2 +-
+ tests/bugs/modalg_2/bug5805_10                |  2 +-
+ tests/bugs/modalg_2/bug5805_11                |  2 +-
+ tests/bugs/modalg_2/bug5805_12                |  2 +-
+ tests/bugs/modalg_2/bug5805_2                 |  2 +-
+ tests/bugs/modalg_2/bug5805_21                |  2 +-
+ tests/bugs/modalg_2/bug5805_22                |  2 +-
+ tests/bugs/modalg_2/bug5805_23                |  2 +-
+ tests/bugs/modalg_2/bug5805_24                |  2 +-
+ tests/bugs/modalg_2/bug5805_33                |  2 +-
+ tests/bugs/modalg_2/bug5805_34                |  2 +-
+ tests/bugs/modalg_2/bug5805_35                |  2 +-
+ tests/bugs/modalg_2/bug5805_36                |  2 +-
+ tests/bugs/modalg_2/bug5805_45                |  2 +-
+ tests/bugs/modalg_2/bug5805_46                |  2 +-
+ tests/bugs/modalg_2/bug5805_47                |  2 +-
+ tests/bugs/modalg_2/bug5805_48                |  2 +-
+ tests/bugs/modalg_3/bug5805_9                 |  2 +-
+ tests/bugs/modalg_5/bug23706_2                |  2 +-
+ tests/bugs/modalg_7/bug31845_2                |  2 +-
+ tests/bugs/modalg_8/bug_gprops_elliptic_prism | 20 +++++++
+ tests/feat/featprism/M1                       |  2 +-
+ tests/offset/faces_type_i/F6                  |  2 +-
+ tests/offset/faces_type_i/F8                  |  2 +-
+ tests/offset/faces_type_i/L3                  |  2 +-
+ tests/offset/faces_type_i/L4                  |  2 +-
+ tests/offset/faces_type_i/L5                  |  2 +-
+ tests/pipe/standard/B5                        |  2 +-
+ tests/pipe/standard/E6                        |  2 +-
+ tests/pipe/standard/F4                        |  2 +-
+ 45 files changed, 131 insertions(+), 55 deletions(-)
+ create mode 100644 tests/bugs/modalg_8/bug_gprops_elliptic_prism
+
+diff --git a/src/ModelingAlgorithms/TKTopAlgo/BRepGProp/BRepGProp_Gauss.cxx b/src/ModelingAlgorithms/TKTopAlgo/BRepGProp/BRepGProp_Gauss.cxx
+index e0fb4dfe9b..9e74785494 100644
+--- a/src/ModelingAlgorithms/TKTopAlgo/BRepGProp/BRepGProp_Gauss.cxx
++++ b/src/ModelingAlgorithms/TKTopAlgo/BRepGProp/BRepGProp_Gauss.cxx
+@@ -681,6 +681,7 @@ double BRepGProp_Gauss::Compute(BRepGProp_Face&   theSurface,
+             lr  = 0.5 * (L2.At(iLS) - L1.At(iLS));
+ 
+             CIx = CIy = CIz = CIxy = CIxz = CIyz = 0.0;
++            ErrUL.ChangeAt(iLS) = 0.0;
+ 
+             for (iGL = 0; iGL < iGLEnd; ++iGL)
+             {
+@@ -728,15 +729,19 @@ double BRepGProp_Gauss::Compute(BRepGProp_Face&   theSurface,
+                   }
+                 }
+ 
+-                ErrUL.ChangeAt(iLS) = 0.0;
+-                kUEnd               = 1;
+-                JU                  = 0;
++                kUEnd = 1;
++                JU    = 0;
+ 
+                 if (std::abs(u2 - u1) < EPS_PARAM)
+                 {
+                   continue;
+                 }
+ 
++                // The inner integral's tolerance: its share of the face's, as Eps = 10 * EpsU *
++                // |(u2 - u1) * Dul| below gives it. Zero on the first pass along the boundary,
++                // before Eps is known, which keeps the inner integral at its first subdivision.
++                EpsU = isVerifyComputation && Eps > 0.0 ? 0.1 * Eps / std::abs((u2 - u1) * Dul) : 0.0;
++
+                 iUSubEnd =
+                   fillIntervalBounds(u1, u2, UKnots, NumSubs, anInertiaU, U1, U2, ErrU, nullptr);
+                 UMaxSubs = maxSubs(iUSubEnd);
+@@ -792,7 +797,10 @@ double BRepGProp_Gauss::Compute(BRepGProp_Face&   theSurface,
+                       BRepGProp_Gauss::Inertia aLocal[2];
+ 
+                       const size_t iUS     = URange[kU];
+-                      const int    aLength = iGLEnd - iGL;
++                      // Both rules on both passes along the boundary: the second pass refines
++                      // the inner integral as the first does, so the two passes differ only by
++                      // the boundary's rule.
++                      const int aLength = iGLEnd;
+ 
+                       const double um = 0.5 * (U2.At(iUS) + U1.At(iUS));
+                       const double ur = 0.5 * (U2.At(iUS) - U1.At(iUS));
+@@ -845,11 +853,6 @@ double BRepGProp_Gauss::Compute(BRepGProp_Face&   theSurface,
+                         anUI.Izz = mult(aLocal[0].Izz, ur);
+                       }
+ 
+-                      if (iGL > 0)
+-                      {
+-                        continue;
+-                      }
+-
+                       double aDMass = std::abs(aLocal[1].Mass - aLocal[0].Mass);
+ 
+                       if (myType == GaussType::Vinert)
+@@ -887,7 +890,10 @@ double BRepGProp_Gauss::Compute(BRepGProp_Face&   theSurface,
+ 
+                   if (JU == iUSubEnd)
+                   {
+-                    kUEnd  = 2;
++                    kUEnd = 2;
++                  }
++                  if (kUEnd == 2)
++                  {
+                     ErrorU = *std::max_element(ErrU.cbegin(), ErrU.cend());
+                   }
+                 } while ((ErrorU - EpsU > 0.0 && EpsU != 0.0) || kUEnd == 1);
+@@ -907,7 +913,9 @@ double BRepGProp_Gauss::Compute(BRepGProp_Face&   theSurface,
+                   continue;
+                 }
+ 
+-                ErrUL.ChangeAt(iLS) = ErrorU * std::abs((u2 - u1) * Dul);
++                // The largest inner error along this part of the boundary, which the outer
++                // integral's error takes in.
++                ErrUL.ChangeAt(iLS) = std::max(ErrUL.At(iLS), ErrorU * std::abs((u2 - u1) * Dul));
+ 
+                 for (size_t anIndex = 0; anIndex < JU; ++anIndex)
+                 {
+diff --git a/src/ModelingAlgorithms/TKTopAlgo/GTests/BRepGProp_Test.cxx b/src/ModelingAlgorithms/TKTopAlgo/GTests/BRepGProp_Test.cxx
+index 84fa03de35..f3adb2a37d 100644
+--- a/src/ModelingAlgorithms/TKTopAlgo/GTests/BRepGProp_Test.cxx
++++ b/src/ModelingAlgorithms/TKTopAlgo/GTests/BRepGProp_Test.cxx
+@@ -11,6 +11,7 @@
+ // Alternatively, this file may be used under the terms of Open CASCADE
+ // commercial license or contractual agreement.
+ 
++#include <BRepAdaptor_Surface.hxx>
+ #include <BRepAlgoAPI_Cut.hxx>
+ #include <BRepBuilderAPI_MakeEdge.hxx>
+ #include <BRepBuilderAPI_MakeFace.hxx>
+@@ -25,6 +26,7 @@
+ #include <BRepLib.hxx>
+ #include <BRepPrimAPI_MakeBox.hxx>
+ #include <BRepPrimAPI_MakeCylinder.hxx>
++#include <BRepPrimAPI_MakePrism.hxx>
+ #include <BRepPrimAPI_MakeSphere.hxx>
+ #include <BRep_Builder.hxx>
+ #include <GC_MakeArcOfCircle.hxx>
+@@ -39,6 +41,7 @@
+ #include <gp_Circ.hxx>
+ #include <gp_Dir.hxx>
+ #include <gp_Dir2d.hxx>
++#include <gp_Elips.hxx>
+ #include <gp_Mat.hxx>
+ #include <gp_Pln.hxx>
+ #include <gp_Pnt.hxx>
+@@ -352,8 +355,11 @@ TEST(BRepGPropTest, AdaptiveVolumeProperties_Cylinder)
+   EXPECT_GE(anError, 0.0);
+   EXPECT_LE(anError, 1.0e-8);
+   EXPECT_NEAR(anAdaptive.Mass(), M_PI * aRadius * aRadius * aHeight, 1.0e-10);
+-  EXPECT_NEAR(anAdaptive.CentreOfMass().X(), 0.0, 1.0e-12);
+-  EXPECT_NEAR(anAdaptive.CentreOfMass().Y(), 0.0, 1.0e-12);
++  // The side's integral across its whole period is subdivided to the tolerance, so the centre is
++  // no longer on the axis to round-off, as one rule over the period puts it, but within 1e-11 of
++  // the radius.
++  EXPECT_NEAR(anAdaptive.CentreOfMass().X(), 0.0, 1.0e-10);
++  EXPECT_NEAR(anAdaptive.CentreOfMass().Y(), 0.0, 1.0e-10);
+   EXPECT_NEAR(anAdaptive.CentreOfMass().Z(), aHeight * 0.5, 1.0e-12);
+   const double aMass = M_PI * aRadius * aRadius * aHeight;
+   EXPECT_NEAR(anAdaptive.MatrixOfInertia().Value(1, 1),
+@@ -683,3 +689,45 @@ TEST(BRepGPropTest, AdaptiveTrimmedBSplineSurface_DenseKnots)
+   EXPECT_NEAR(aProperties.CentreOfMass().Y(), 2.0 / 3.0, 1.0e-12);
+   EXPECT_NEAR(aProperties.CentreOfMass().Z(), 0.0, 1.0e-12);
+ }
++
++// With a tolerance, the integral across each face's parameter range was never refined, and its
++// error was left out of the face's: the side of a prism over a whole ellipse, one closed edge,
++// took 5 Gauss points over the full period, and came 2.1e-5 high on the volume and 0.65 % low on
++// the side's area, with a relative error of 1e-16 reported.
++TEST(BRepGPropTest, Tolerance_EllipticPrismConverges)
++{
++  const double a = 26.75, b = 20.0, h = 21.0;
++  const gp_Elips anEllipse(gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0)), a, b);
++  const TopoDS_Face aBase = BRepBuilderAPI_MakeFace(BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(anEllipse)));
++  BRepPrimAPI_MakePrism aPrism(aBase, gp_Vec(0.0, 0.0, h));
++  ASSERT_TRUE(aPrism.IsDone());
++
++  // The perimeter by the trapezoid rule, which over a whole period of a smooth function is exact
++  // to round-off with a few hundred points.
++  const int aNbPoints  = 512;
++  double    aPerimeter = 0.0;
++  for (int i = 0; i < aNbPoints; ++i)
++  {
++    const double t = 2.0 * M_PI * i / aNbPoints;
++    aPerimeter += std::hypot(a * std::sin(t), b * std::cos(t)) * 2.0 * M_PI / aNbPoints;
++  }
++
++  for (const double anEps : {1.0e-5, 1.0e-7, 1.0e-9})
++  {
++    GProp_GProps aVolume;
++    BRepGProp::VolumeProperties(aPrism.Shape(), aVolume, anEps);
++    EXPECT_NEAR(aVolume.Mass(), M_PI * a * b * h, 1.0e-9 * M_PI * a * b * h) << "eps " << anEps;
++
++    for (TopExp_Explorer anExp(aPrism.Shape(), TopAbs_FACE); anExp.More(); anExp.Next())
++    {
++      const TopoDS_Face& aFace = TopoDS::Face(anExp.Current());
++      if (BRepAdaptor_Surface(aFace).GetType() == GeomAbs_Plane)
++      {
++        continue;
++      }
++      GProp_GProps anArea;
++      BRepGProp::SurfaceProperties(aFace, anArea, anEps);
++      EXPECT_NEAR(anArea.Mass(), aPerimeter * h, 10.0 * anEps * aPerimeter * h) << "eps " << anEps;
++    }
++  }
++}
+diff --git a/tests/blend/buildevol/F1 b/tests/blend/buildevol/F1
+index 6fcd70ecbf..9a383f16f7 100644
+--- a/tests/blend/buildevol/F1
++++ b/tests/blend/buildevol/F1
+@@ -9,4 +9,4 @@ mkevol result s
+ updatevol s_3 0 1*SCALE1 1 2*SCALE1 2 1*SCALE1
+ buildevol
+  
+-checkprops result -s 78977.9
++checkprops result -s 76975.2
+diff --git a/tests/blend/buildevol/F4 b/tests/blend/buildevol/F4
+index f26a59a19a..475f2b540d 100644
+--- a/tests/blend/buildevol/F4
++++ b/tests/blend/buildevol/F4
+@@ -10,4 +10,4 @@ mkevol result s
+ updatevol s_1 0 2*SCALE1 1 1*SCALE1 2 2*SCALE1
+ buildevol
+  
+-checkprops result -s 50306.6
++checkprops result -s 49512.2
+diff --git a/tests/blend/simple/J6 b/tests/blend/simple/J6
+index 15dadc67b6..d300e8edda 100644
+--- a/tests/blend/simple/J6
++++ b/tests/blend/simple/J6
+@@ -7,4 +7,4 @@ tscale s 0 0 0 SCALE1
+ explode s E
+ blend result s 1*SCALE1 s_3
+  
+-checkprops result -s 79953.8
++checkprops result -s 77931.9
+diff --git a/tests/blend/simple/J8 b/tests/blend/simple/J8
+index 920ee3da4e..cb102423bf 100644
+--- a/tests/blend/simple/J8
++++ b/tests/blend/simple/J8
+@@ -8,4 +8,4 @@ tscale s 0 0 0 SCALE1
+ explode s E
+ blend result s 1*SCALE1 s_1
+  
+-checkprops result -s 51928.1
++checkprops result -s 51088.9
+diff --git a/tests/boolean/removefeatures/C6 b/tests/boolean/removefeatures/C6
+index 4025f6782e..7893338467 100644
+--- a/tests/boolean/removefeatures/C6
++++ b/tests/boolean/removefeatures/C6
+@@ -3,7 +3,7 @@ explode s f
+ 
+ removefeatures result s s_22 s_24
+ checkshape result
+-checkprops result -s 441102 -v 8.18199e+006 -deps 1.e-7
++checkprops result -s 441103 -v 8.18198e+06 -deps 1.e-7
+ checknbshapes result -vertex 127 -edge 192 -wire 115 -face 85 -shell 1 -solid 1 -t
+ CheckIsFeatureRemoved s_22 {v e f}
+ CheckIsFeatureRemoved s_24 {v e f}
+diff --git a/tests/boolean/removefeatures/C7 b/tests/boolean/removefeatures/C7
+index 5a50774bd8..64776bf0e3 100644
+--- a/tests/boolean/removefeatures/C7
++++ b/tests/boolean/removefeatures/C7
+@@ -5,7 +5,7 @@ compound s_52 s_23 s_22 s_54 s_24 s_53 cyl
+ 
+ removefeatures result s cyl
+ checkshape result
+-checkprops result -s 439513 -v 8.11395e+006 -deps 1.e-7
++checkprops result -s 439514 -v 8.11394e+06 -deps 1.e-7
+ checknbshapes result -vertex 119 -edge 180 -wire 111 -face 81 -shell 1 -solid 1 -t
+ CheckIsFeatureRemoved cyl {v e f}
+ 
+diff --git a/tests/boolean/removefeatures/C8 b/tests/boolean/removefeatures/C8
+index 4ad7f0fd23..5ece5625d2 100644
+--- a/tests/boolean/removefeatures/C8
++++ b/tests/boolean/removefeatures/C8
+@@ -3,7 +3,7 @@ explode s f
+ 
+ removefeatures result s s_83
+ checkshape result
+-checkprops result -s 441340 -v 8.18282e+006 -deps 1.e-7
++checkprops result -s 441341 -v 8.18281e+06 -deps 1.e-7
+ checknbshapes result -vertex 130 -edge 196 -wire 116 -face 86 -shell 1 -solid 1 -t
+ CheckIsFeatureRemoved s_83 {e f}
+ 
+diff --git a/tests/boolean/removefeatures/C9 b/tests/boolean/removefeatures/C9
+index 50fdc12462..fe2a33ecce 100644
+--- a/tests/boolean/removefeatures/C9
++++ b/tests/boolean/removefeatures/C9
+@@ -5,7 +5,7 @@ compound s_51 s_17 s_14 s_15 s_16 cyls
+ 
+ removefeatures result s cyls
+ checkshape result
+-checkprops result -s 422114 -v 8.34108e+006 -deps 1.e-7
++checkprops result -s 422115 -v 8.34107e+06 -deps 1.e-7
+ checknbshapes result -vertex 121 -edge 183 -wire 102 -face 82 -shell 1 -solid 1 -t
+ CheckIsFeatureRemoved cyls {v e f}
+ 
+diff --git a/tests/boolean/removefeatures/D1 b/tests/boolean/removefeatures/D1
+index db668488c8..b92181a1e9 100644
+--- a/tests/boolean/removefeatures/D1
++++ b/tests/boolean/removefeatures/D1
+@@ -5,7 +5,7 @@ compound s_66 s_60 s_63 s_77 s_76 s_62 s_68 s_67 s_65 s_75 s_61 s_78 s_64 s_73 s
+ 
+ removefeatures result s cyls
+ checkshape result
+-checkprops result -s 415106 -v 8.28188e+006 -deps 1.e-7
++checkprops result -s 415107 -v 8.28187e+06 -deps 1.e-7
+ checknbshapes result -vertex 113 -edge 171 -wire 90 -face 69 -shell 1 -solid 1 -t
+ CheckIsFeatureRemoved cyls {v e f}
+ 
+diff --git a/tests/boolean/removefeatures/D2 b/tests/boolean/removefeatures/D2
+index 6943273d04..ba2c9982e2 100644
+--- a/tests/boolean/removefeatures/D2
++++ b/tests/boolean/removefeatures/D2
+@@ -5,7 +5,7 @@ compound s_45 s_57 s_32 s_59 s_43 s_31 s_33 s_47 gaps
+ 
+ removefeatures result s gaps
+ checkshape result
+-checkprops result -s 440693 -v 8.18581e+006 -deps 1.e-7
++checkprops result -s 440694 -v 8.1858e+06 -deps 1.e-7
+ checknbshapes result -vertex 115 -edge 174 -wire 109 -face 79 -shell 1 -solid 1 -t
+ CheckIsFeatureRemoved gaps {v e f}
+ 
+diff --git a/tests/boolean/removefeatures/D4 b/tests/boolean/removefeatures/D4
+index 7aff41163c..5d557e38f8 100644
+--- a/tests/boolean/removefeatures/D4
++++ b/tests/boolean/removefeatures/D4
+@@ -5,7 +5,7 @@ compound s_86 s_25 s_72 s_55 bottom
+ 
+ removefeatures result s bottom
+ checkshape result
+-checkprops result -s 439076 -v 8.27381e+006 -deps 1.e-7
++checkprops result -s 439077 -v 8.2738e+06 -deps 1.e-7
+ checknbshapes result -vertex 127 -edge 192 -wire 111 -face 83 -shell 1 -solid 1 -t
+ CheckIsFeatureRemoved bottom {e f}
+ 
+diff --git a/tests/boolean/removefeatures/D5 b/tests/boolean/removefeatures/D5
+index 449ed5ba39..e0d92e01d7 100644
+--- a/tests/boolean/removefeatures/D5
++++ b/tests/boolean/removefeatures/D5
+@@ -5,7 +5,7 @@ compound s_87 s_69 s_82 cyl
+ 
+ removefeatures result s cyl
+ checkshape result
+-checkprops result -s 410701 -v 8.98858e+006 -deps 1.e-7
++checkprops result -s 410702 -v 8.98857e+06 -deps 1.e-7
+ checknbshapes result -vertex 127 -edge 192 -wire 111 -face 84 -shell 1 -solid 1 -t
+ CheckIsFeatureRemoved cyl {v e f}
+ 
+diff --git a/tests/boolean/removefeatures/D6 b/tests/boolean/removefeatures/D6
+index 7afc8f623d..653c87185d 100644
+--- a/tests/boolean/removefeatures/D6
++++ b/tests/boolean/removefeatures/D6
+@@ -3,7 +3,7 @@ explode s f
+ 
+ removefeatures result s s_83 s_70 s_85
+ checkshape result
+-checkprops result -s 427464 -v 8.0484e+006 -deps 1.e-7
++checkprops result -s 427465 -v 8.04839e+06 -deps 1.e-7
+ checknbshapes result -vertex 128 -edge 193 -wire 113 -face 84 -shell 1 -solid 1 -t
+ CheckIsFeatureRemoved s_83 {v e f}
+ CheckIsFeatureRemoved s_70 {v e f}
+diff --git a/tests/boolean/removefeatures/G2 b/tests/boolean/removefeatures/G2
+index 476851a90c..d82f9110cc 100644
+--- a/tests/boolean/removefeatures/G2
++++ b/tests/boolean/removefeatures/G2
+@@ -3,7 +3,7 @@ explode s f
+ 
+ removefeatures result s s_49
+ checkshape result
+-checkprops result -s 501833 -v 8.60751e+006 -deps 1.e-7
++checkprops result -s 501834 -v 8.6075e+06 -deps 1.e-7
+ checknbshapes result -vertex 129 -edge 195 -wire 116 -face 86 -shell 1 -solid 1 -t
+ CheckIsFeatureRemoved s_49 {v e f}
+ 
+diff --git a/tests/bugs/modalg_2/bug5805_10 b/tests/bugs/modalg_2/bug5805_10
+index b4be1aa824..22300400e9 100755
+--- a/tests/bugs/modalg_2/bug5805_10
++++ b/tests/bugs/modalg_2/bug5805_10
+@@ -29,7 +29,7 @@ set distance -0.5
+ catch { OFFSETSHAPE $distance {s_2} $calcul $type }
+ 
+ 
+-checkprops result -s 1065.08
++checkprops result -s 1041.34
+ checkshape result
+ 
+ checknbshapes result -t -wire 6 -face 5 -shell 1 -solid 1
+diff --git a/tests/bugs/modalg_2/bug5805_11 b/tests/bugs/modalg_2/bug5805_11
+index 6465000b72..b2b7e6f375 100755
+--- a/tests/bugs/modalg_2/bug5805_11
++++ b/tests/bugs/modalg_2/bug5805_11
+@@ -28,7 +28,7 @@ set distance -0.5
+ catch { OFFSETSHAPE $distance {s_3} $calcul $type }
+ 
+ 
+-checkprops result -s 1065.08
++checkprops result -s 1041.34
+ checkshape result
+ 
+ checknbshapes result -t -wire 6 -face 5 -shell 1 -solid 1
+diff --git a/tests/bugs/modalg_2/bug5805_12 b/tests/bugs/modalg_2/bug5805_12
+index ac9a7592ae..255f84e95d 100755
+--- a/tests/bugs/modalg_2/bug5805_12
++++ b/tests/bugs/modalg_2/bug5805_12
+@@ -29,7 +29,7 @@ set distance -0.5
+ catch { OFFSETSHAPE $distance {s_2 s_3} $calcul $type }
+ 
+ 
+-checkprops result -s 1006.59
++checkprops result -s 982.243
+ checkshape result
+ 
+ checknbshapes result -t -wire 6 -face 4 -shell 1 -solid 1
+diff --git a/tests/bugs/modalg_2/bug5805_2 b/tests/bugs/modalg_2/bug5805_2
+index 3feecda49b..6f3d28d312 100755
+--- a/tests/bugs/modalg_2/bug5805_2
++++ b/tests/bugs/modalg_2/bug5805_2
+@@ -30,7 +30,7 @@ if { [catch { offsetshape result rthru2 -0.5 rthru2_2 rthru2_3 } catch_result] }
+ 
+ checkmaxtol result -min_tol 1.
+ 
+-checkprops result -s 1006.59
++checkprops result -s 982.243
+ checkshape result
+ 
+ checknbshapes result -t -wire 6 -face 4 -shell 1 -solid 1
+diff --git a/tests/bugs/modalg_2/bug5805_21 b/tests/bugs/modalg_2/bug5805_21
+index ec0318398f..cb5d9a09af 100755
+--- a/tests/bugs/modalg_2/bug5805_21
++++ b/tests/bugs/modalg_2/bug5805_21
+@@ -30,7 +30,7 @@ set distance -0.1
+ catch { OFFSETSHAPE $distance {} $calcul $type }
+ 
+ 
+-checkprops result -s 304.115
++checkprops result -s 244.195
+ checkshape result
+ 
+ checknbshapes result -vertex 2 -edge 3 -wire 3 -face 3 -shell 1 -solid 1 -compsolid 0 -compound 0 -shape 13
+diff --git a/tests/bugs/modalg_2/bug5805_22 b/tests/bugs/modalg_2/bug5805_22
+index fb65926458..65e9307c41 100755
+--- a/tests/bugs/modalg_2/bug5805_22
++++ b/tests/bugs/modalg_2/bug5805_22
+@@ -30,7 +30,7 @@ set distance -0.1
+ catch { OFFSETSHAPE $distance {s_3} $calcul $type }
+ 
+ 
+-checkprops result -s 552.913
++checkprops result -s 492.69
+ checkshape result
+ 
+ checknbshapes result -t -wire 6 -face 5 -shell 1 -solid 1
+diff --git a/tests/bugs/modalg_2/bug5805_23 b/tests/bugs/modalg_2/bug5805_23
+index a45e8a9e80..1fa1b7c780 100755
+--- a/tests/bugs/modalg_2/bug5805_23
++++ b/tests/bugs/modalg_2/bug5805_23
+@@ -30,7 +30,7 @@ set distance -0.1
+ catch { OFFSETSHAPE $distance {s_2} $calcul $type }
+ 
+ 
+-checkprops result -s 552.913
++checkprops result -s 492.689
+ checkshape result
+ 
+ checknbshapes result -t -wire 6 -face 5 -shell 1 -solid 1
+diff --git a/tests/bugs/modalg_2/bug5805_24 b/tests/bugs/modalg_2/bug5805_24
+index ef465cd0b7..1cf925a93a 100755
+--- a/tests/bugs/modalg_2/bug5805_24
++++ b/tests/bugs/modalg_2/bug5805_24
+@@ -30,7 +30,7 @@ set distance -0.1
+ catch { OFFSETSHAPE $distance {s_3 s_2} $calcul $type }
+ 
+ 
+-checkprops result -s 540.231
++checkprops result -s 479.705
+ checkshape result
+ 
+ checknbshapes result -t -wire 6 -face 4 -shell 1 -solid 1
+diff --git a/tests/bugs/modalg_2/bug5805_33 b/tests/bugs/modalg_2/bug5805_33
+index fff489859a..e33832c016 100755
+--- a/tests/bugs/modalg_2/bug5805_33
++++ b/tests/bugs/modalg_2/bug5805_33
+@@ -32,7 +32,7 @@ set distance -0.5
+ catch { OFFSETSHAPE $distance {} $calcul $type }
+ 
+ 
+-checkprops result -s 443.123
++checkprops result -s 418.336
+ checkshape result
+ 
+ checknbshapes result -vertex 2 -edge 3 -wire 3 -face 3 -shell 1 -solid 1 -compsolid 0 -compound 0 -shape 13
+diff --git a/tests/bugs/modalg_2/bug5805_34 b/tests/bugs/modalg_2/bug5805_34
+index 583960c622..6ce970034b 100755
+--- a/tests/bugs/modalg_2/bug5805_34
++++ b/tests/bugs/modalg_2/bug5805_34
+@@ -32,7 +32,7 @@ set distance -0.5
+ catch { OFFSETSHAPE $distance {s_2} $calcul $type }
+ 
+ 
+-checkprops result -s 906.895
++checkprops result -s 881.491
+ checkshape result
+ 
+ checknbshapes result -vertex 4 -edge 6 -wire 6 -face 5 -shell 1 -solid 1 -compsolid 0 -compound 0 -shape 23
+diff --git a/tests/bugs/modalg_2/bug5805_35 b/tests/bugs/modalg_2/bug5805_35
+index 8ea1695d17..ece43c04de 100755
+--- a/tests/bugs/modalg_2/bug5805_35
++++ b/tests/bugs/modalg_2/bug5805_35
+@@ -32,7 +32,7 @@ set distance -0.5
+ catch { OFFSETSHAPE $distance {s_3} $calcul $type }
+ 
+ 
+-checkprops result -s 940.867
++checkprops result -s 915.368
+ checkshape result
+ 
+ checknbshapes result -vertex 4 -edge 6 -wire 6 -face 5 -shell 1 -solid 1 -compsolid 0 -compound 0 -shape 23
+diff --git a/tests/bugs/modalg_2/bug5805_36 b/tests/bugs/modalg_2/bug5805_36
+index 54d31a33a3..876d0972bd 100755
+--- a/tests/bugs/modalg_2/bug5805_36
++++ b/tests/bugs/modalg_2/bug5805_36
+@@ -32,7 +32,7 @@ set distance -0.5
+ catch { OFFSETSHAPE $distance {s_2 s_3} $calcul $type }
+ 
+ 
+-checkprops result -s 882.928
++checkprops result -s 856.818
+ checkshape result
+ 
+ checknbshapes result -vertex 4 -edge 6 -wire 6 -face 4 -shell 1 -solid 1 -compsolid 0 -compound 0 -shape 22
+diff --git a/tests/bugs/modalg_2/bug5805_45 b/tests/bugs/modalg_2/bug5805_45
+index e870594f95..7d58a40822 100755
+--- a/tests/bugs/modalg_2/bug5805_45
++++ b/tests/bugs/modalg_2/bug5805_45
+@@ -30,7 +30,7 @@ set distance -0.1
+ catch { OFFSETSHAPE $distance {} $calcul $type }
+ 
+ 
+-checkprops result -s 909.684
++checkprops result -s 744.174
+ checkshape result
+ 
+ checknbshapes result -vertex 2 -edge 3 -wire 3 -face 3 -shell 1 -solid 1 -compsolid 0 -compound 0 -shape 13
+diff --git a/tests/bugs/modalg_2/bug5805_46 b/tests/bugs/modalg_2/bug5805_46
+index 9403c5f60c..959f1c4d82 100755
+--- a/tests/bugs/modalg_2/bug5805_46
++++ b/tests/bugs/modalg_2/bug5805_46
+@@ -30,7 +30,7 @@ set distance -0.1
+ catch { OFFSETSHAPE $distance {s_3} $calcul $type }
+ 
+ 
+-checkprops result -s 1627.98
++checkprops result -s 1461.95
+ checkshape result
+ 
+ checknbshapes result -vertex 4 -edge 6 -wire 6 -face 5 -shell 1 -solid 1 -compsolid 0 -compound 0 -shape 23
+diff --git a/tests/bugs/modalg_2/bug5805_47 b/tests/bugs/modalg_2/bug5805_47
+index 5fc8427fd5..d1f05ff11c 100755
+--- a/tests/bugs/modalg_2/bug5805_47
++++ b/tests/bugs/modalg_2/bug5805_47
+@@ -30,7 +30,7 @@ set distance -0.1
+ catch { OFFSETSHAPE $distance {s_2} $calcul $type }
+ 
+ 
+-checkprops result -s 1673.57
++checkprops result -s 1507.76
+ checkshape result
+ 
+ checknbshapes result -vertex 4 -edge 6 -wire 6 -face 5 -shell 1 -solid 1 -compsolid 0 -compound 0 -shape 23
+diff --git a/tests/bugs/modalg_2/bug5805_48 b/tests/bugs/modalg_2/bug5805_48
+index ace91b4ead..32a32266c3 100755
+--- a/tests/bugs/modalg_2/bug5805_48
++++ b/tests/bugs/modalg_2/bug5805_48
+@@ -30,7 +30,7 @@ set distance -0.1
+ catch { OFFSETSHAPE $distance {s_3 s_2} $calcul $type }
+ 
+ 
+-checkprops result -s 1615.27
++checkprops result -s 1448.93
+ checkshape result
+ 
+ checknbshapes result -vertex 4 -edge 6 -wire 6 -face 4 -shell 1 -solid 1 -compsolid 0 -compound 0 -shape 22
+diff --git a/tests/bugs/modalg_3/bug5805_9 b/tests/bugs/modalg_3/bug5805_9
+index 7fe52769a5..92bba4dd3b 100755
+--- a/tests/bugs/modalg_3/bug5805_9
++++ b/tests/bugs/modalg_3/bug5805_9
+@@ -29,7 +29,7 @@ set distance -0.5
+ catch { OFFSETSHAPE $distance {} $calcul $type }
+ 
+ 
+-checkprops result -s 518.774
++checkprops result -s 495.651
+ checkshape result
+ checknbshapes result -vertex 2 -edge 3 -wire 3 -face 3 -shell 1 -solid 1 -compsolid 0 -compound 0 -shape 13
+ 
+diff --git a/tests/bugs/modalg_5/bug23706_2 b/tests/bugs/modalg_5/bug23706_2
+index 5964f9c4c5..2d0251161c 100755
+--- a/tests/bugs/modalg_5/bug23706_2
++++ b/tests/bugs/modalg_5/bug23706_2
+@@ -17,4 +17,4 @@ mksurface ss spine_1
+ offset o1 ss 2
+ 
+ mkface res o1
+-checkprops res -s 245.495
++checkprops res -s 241.609
+diff --git a/tests/bugs/modalg_7/bug31845_2 b/tests/bugs/modalg_7/bug31845_2
+index 3e49633a1b..b5c11bd7a8 100644
+--- a/tests/bugs/modalg_7/bug31845_2
++++ b/tests/bugs/modalg_7/bug31845_2
+@@ -10,6 +10,6 @@ offsetload a -0.2
+ offsetperform result
+ 
+ checkshape result
+-checkprops result -s 210.825
++checkprops result -s 213.281
+ checknbshapes result -t -edge 12 -wire 6 -face 6 -shell 1 -solid 1
+ checkview -display result -2d -path ${imagedir}/${test_image}.png
+diff --git a/tests/bugs/modalg_8/bug_gprops_elliptic_prism b/tests/bugs/modalg_8/bug_gprops_elliptic_prism
+new file mode 100644
+index 0000000000..71d193da24
+--- /dev/null
++++ b/tests/bugs/modalg_8/bug_gprops_elliptic_prism
+@@ -0,0 +1,20 @@
++puts "========"
++puts "Properties of an elliptic prism to a tolerance"
++puts "========"
++puts ""
++#################################################
++# With a tolerance, the integral across the prism's side was never refined:
++# 5 Gauss points over the whole period of its ellipse. The volume came
++# 2.1e-5 high (35296.5) and the side's area 0.65 % low (3080.28), with a
++# relative error of 1e-16 reported.
++#################################################
++
++ellipse e 0 0 0 26.75 20
++mkedge ed e
++wire w ed
++mkplane f w
++prism p f 0 0 21
++explode p f
++
++checkprops p -v [expr {acos(-1) * 26.75 * 20 * 21}] -eps 1.e-7 -deps 5.e-6
++checkprops p_1 -s 3100.354054 -eps 1.e-7 -deps 5.e-6
+diff --git a/tests/feat/featprism/M1 b/tests/feat/featprism/M1
+index 503e0b4b7d..25a2f75adc 100644
+--- a/tests/feat/featprism/M1
++++ b/tests/feat/featprism/M1
+@@ -13,4 +13,4 @@ copy base_7 funtil
+ featprism base cont cont 0 0 1 1 1
+ featperform prism result funtil
+ 
+-checkprops result -s 1135.18
++checkprops result -s 1147.87
+diff --git a/tests/offset/faces_type_i/F6 b/tests/offset/faces_type_i/F6
+index 8498389cf4..b089bb3c90 100644
+--- a/tests/offset/faces_type_i/F6
++++ b/tests/offset/faces_type_i/F6
+@@ -9,4 +9,4 @@ pipe s w profile
+ 
+ OFFSETSHAPE 1 {s_3} $calcul $type
+ 
+-checkprops result -v 925.617
++checkprops result -v 911.966
+diff --git a/tests/offset/faces_type_i/F8 b/tests/offset/faces_type_i/F8
+index 814ab874f1..e410302ee6 100644
+--- a/tests/offset/faces_type_i/F8
++++ b/tests/offset/faces_type_i/F8
+@@ -9,4 +9,4 @@ pipe s w profile
+ 
+ OFFSETSHAPE 1 {s_1 s_3} $calcul $type
+ 
+-checkprops result -v 811.465
++checkprops result -v 798.635
+diff --git a/tests/offset/faces_type_i/L3 b/tests/offset/faces_type_i/L3
+index 337e9f019b..04eb94323e 100644
+--- a/tests/offset/faces_type_i/L3
++++ b/tests/offset/faces_type_i/L3
+@@ -10,4 +10,4 @@ prism s w 0 0 10
+ 
+ OFFSETSHAPE 1 {s_2 s_3} $calcul $type
+ 
+-checkprops result -v 340.505
++checkprops result -v 330.72
+diff --git a/tests/offset/faces_type_i/L4 b/tests/offset/faces_type_i/L4
+index 8ab2418c93..afb20accdd 100644
+--- a/tests/offset/faces_type_i/L4
++++ b/tests/offset/faces_type_i/L4
+@@ -10,4 +10,4 @@ prism s w 0 0 10
+ 
+ OFFSETSHAPE -1 {s_2 s_3} $calcul $type
+ 
+-checkprops result -v 246.795
++checkprops result -v 252.137
+diff --git a/tests/offset/faces_type_i/L5 b/tests/offset/faces_type_i/L5
+index 7741b82d8f..b83004d061 100644
+--- a/tests/offset/faces_type_i/L5
++++ b/tests/offset/faces_type_i/L5
+@@ -10,4 +10,4 @@ prism s w 0 0 10
+ 
+ OFFSETSHAPE 1 {s_4 s_5} $calcul $type
+ 
+-checkprops result -v 352.331
++checkprops result -v 347.673
+diff --git a/tests/pipe/standard/B5 b/tests/pipe/standard/B5
+index 8f81794559..c0bb6ba158 100644
+--- a/tests/pipe/standard/B5
++++ b/tests/pipe/standard/B5
+@@ -5,4 +5,4 @@ mkplane profile profile
+ polyline w 10 0 0 0 30 30 0 70 70
+ pipe result w profile
+ 
+-checkprops result -s 4272.58
++checkprops result -s 4069.21
+diff --git a/tests/pipe/standard/E6 b/tests/pipe/standard/E6
+index ae8e20206f..c4221d67be 100644
+--- a/tests/pipe/standard/E6
++++ b/tests/pipe/standard/E6
+@@ -5,4 +5,4 @@ mkplane profile profile
+ polyline w 0 0 0 10 -30 30 0 -70 90
+ pipe result w profile
+ 
+-checkprops result -s 4352.33
++checkprops result -s 4698.34
+diff --git a/tests/pipe/standard/F4 b/tests/pipe/standard/F4
+index 8e8b799d36..0bbf9e0a86 100644
+--- a/tests/pipe/standard/F4
++++ b/tests/pipe/standard/F4
+@@ -5,4 +5,4 @@ mkplane profile profile
+ polyline w 0 0 0 10 -30 30 0 -70 90
+ pipe result w profile
+ 
+-checkprops result -s 4702.76
++checkprops result -s 4583.28
+-- 
+2.50.1 (Apple Git-155)
+
