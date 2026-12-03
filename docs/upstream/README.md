@@ -21,4 +21,5 @@ the local carrier is removed.
 | [`occt-chfi3d-elspine-arclength`](occt-chfi3d-elspine-arclength.md) | [Open-Cascade-SAS/OCCT](https://github.com/Open-Cascade-SAS/OCCT) | Prepared, not submitted |
 | [`occt-extrema-parallel-circles`](occt-extrema-parallel-circles.md) | [Open-Cascade-SAS/OCCT](https://github.com/Open-Cascade-SAS/OCCT) | Prepared, not submitted |
 | [`occt-gprops-inner-integral`](occt-gprops-inner-integral.md) | [Open-Cascade-SAS/OCCT](https://github.com/Open-Cascade-SAS/OCCT) | Prepared, not submitted |
+| [`occt-brepmesh-zero-angle-fold`](occt-brepmesh-zero-angle-fold.md) | [Open-Cascade-SAS/OCCT](https://github.com/Open-Cascade-SAS/OCCT) | Prepared, not submitted |
 | [`occt-chfi3d-splitsurf`](occt-chfi3d-splitsurf.md) | [Open-Cascade-SAS/OCCT](https://github.com/Open-Cascade-SAS/OCCT) | Fixed upstream on master (#1620), not in 8.0.1 |

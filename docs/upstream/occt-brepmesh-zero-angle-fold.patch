@@ -1,0 +1,449 @@
+From 35acd6d2803523afa7d99787f3cf0165b99b118d Mon Sep 17 00:00:00 2001
+From: mfijas <michal.fijas@gmail.com>
+Date: Thu, 3 Dec 2026 21:27:23 +0100
+Subject: [PATCH] Mesh - Refine the longer edge where a wire folds at a
+ zero-angle corner
+
+Where two edges of a face meet at a zero angle, as a sphere's sections
+by a plane and by a cylinder tangent to it, the chord of one edge can
+pass beyond the polygon of the other near the corner: the wire folds.
+BRepMesh_Delaun then finds no domain and the face gets no triangles;
+in a shape, the faces around it keep the edges' nodes, and the mesh is
+open (a sphere patch of r 23 between x = 9.65, y = 9.65 and a fillet
+cylinder of r 1.5, meshed at 0.01 and 0.1 rad).
+
+BRepMesh_FaceChecker took such a fold for noise of the discretization:
+the crossing segments are near-tangent, or close a loop smaller than
+the tolerance. Whether the tangent test saw it depended on the direction
+the pcurves are stored in. Both tests now hold for crossings within one
+edge, and for crossings between wires, as before. A crossing between
+two edges of one wire is a fold: the healer refines the edge with the
+longer crossing segment, since refining both keeps the ratio of the
+chords that decides the fold. A fold left after refinement is meshed as
+it is, as before, and does not make the wire self-intersecting.
+
+Meshing the 2357 B-reps of the test dataset at 1/1000 and 1/200 of
+their size, 2343 give the same mesh. 9 failed as self-intersecting in
+14 runs and no longer do; OCC23 no longer fails at 1/200; bug21968_badf
+and _badf2 get more triangles, with the same statuses. 2 mesh badly
+with both versions, differently: bug24743, a sliver 0.085 mm thick,
+and bug28377_problemface, the face of a healing test (now 2 free links
+at 1/200). The 538 DRAW cases that mesh outside tests/mesh give the
+same results.
+
+Test: GTest BRepMesh_IncrementalMeshTest.SpherePatchWithZeroAngleCorners_IsMeshedWatertight.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../TKMesh/BRepMesh/BRepMesh_FaceChecker.cxx  | 130 +++++++++++++-----
+ .../TKMesh/BRepMesh/BRepMesh_FaceChecker.hxx  |   7 +
+ .../TKMesh/BRepMesh/BRepMesh_ModelHealer.cxx  |  31 ++++-
+ .../TKMesh/BRepMesh/BRepMesh_ModelHealer.hxx  |   1 +
+ .../GTests/BRepMesh_IncrementalMesh_Test.cxx  |  50 +++++++
+ 5 files changed, 175 insertions(+), 44 deletions(-)
+
+diff --git a/src/ModelingAlgorithms/TKMesh/BRepMesh/BRepMesh_FaceChecker.cxx b/src/ModelingAlgorithms/TKMesh/BRepMesh/BRepMesh_FaceChecker.cxx
+index d151e047da..18043ce1ad 100644
+--- a/src/ModelingAlgorithms/TKMesh/BRepMesh/BRepMesh_FaceChecker.cxx
++++ b/src/ModelingAlgorithms/TKMesh/BRepMesh/BRepMesh_FaceChecker.cxx
+@@ -114,7 +114,8 @@ public:
+       : myMaxLoopSize(M_PI * theTolerance * theTolerance),
+         mySelfSegmentIndex(-1),
+         mySegment(nullptr),
+-        myIndices(256, new NCollection_IncAllocator(IMeshData::MEMORY_BLOCK_SIZE_HUGE))
++        myIndices(256, new NCollection_IncAllocator(IMeshData::MEMORY_BLOCK_SIZE_HUGE)),
++        myFoldIndices(16, new NCollection_IncAllocator(IMeshData::MEMORY_BLOCK_SIZE_HUGE))
+   {
+   }
+ 
+@@ -128,6 +129,7 @@ public:
+   void Reset(const BRepMesh_FaceChecker::Segment* theSegment, const int theSelfSegmentIndex)
+   {
+     myIndices.Clear();
++    myFoldIndices.Clear();
+ 
+     mySelfSegmentIndex = theSelfSegmentIndex;
+     mySegment          = theSegment;
+@@ -158,41 +160,19 @@ public:
+ 
+     if (aIntStatus == BRepMesh_GeomTool::Cross)
+     {
+-      const double aAngle = gp_Vec2d(mySegment->Point1->XY(), mySegment->Point2->XY())
+-                              .Angle(gp_Vec2d(aSegment.Point1->XY(), aSegment.Point2->XY()));
+-
+-      if (std::abs(aAngle) < MaxTangentAngle)
+-      {
+-        return false;
+-      }
+-
+-      if (mySelfSegmentIndex != -1)
++      // A near-tangent crossing or a small loop within one edge is noise of
++      // its discretization. Between two edges of a wire it is a fold,
++      // typically where they meet at a zero angle: the chord of one passes
++      // beyond the polygon of the other, and the face cannot be triangulated.
++      if (isNoise(aSegment, theSegmentIndex, aIntPnt))
+       {
+-        gp_XY        aPrevVec;
+-        double       aSumS   = 0.;
+-        const gp_XY& aRefPnt = aIntPnt.Coord();
+-        for (int i = mySelfSegmentIndex; i < theSegmentIndex; ++i)
+-        {
+-          const BRepMesh_FaceChecker::Segment& aCurrSegment = mySegments->Value(i);
+-          gp_XY                                aCurVec      = aCurrSegment.Point2->XY() - aRefPnt;
+-
+-          if (aCurVec.SquareModulus() < gp::Resolution())
+-          {
+-            continue;
+-          }
+-
+-          if (aPrevVec.SquareModulus() > gp::Resolution())
+-          {
+-            aSumS += aPrevVec ^ aCurVec;
+-          }
+-
+-          aPrevVec = aCurVec;
+-        }
+-
+-        if (std::abs(aSumS / 2.) < myMaxLoopSize)
++        if (mySelfSegmentIndex == -1 || aSegment.EdgePtr == mySegment->EdgePtr)
+         {
+           return false;
+         }
++
++        myFoldIndices.Append(theSegmentIndex);
++        return true;
+       }
+ 
+       myIndices.Append(theSegmentIndex);
+@@ -205,6 +185,53 @@ public:
+   //! Returns indices of intersecting segments.
+   const IMeshData::VectorOfInteger& Indices() const { return myIndices; }
+ 
++  //! Returns indices of segments of other edges that fold with the current one.
++  const IMeshData::VectorOfInteger& FoldIndices() const { return myFoldIndices; }
++
++private:
++  //! Returns true if the crossing of the current segment with the given one is
++  //! near-tangent or closes a loop smaller than the tolerance.
++  bool isNoise(const BRepMesh_FaceChecker::Segment& theSegment,
++               const int                            theSegmentIndex,
++               const gp_Pnt2d&                      theIntPnt) const
++  {
++    const double aAngle = gp_Vec2d(mySegment->Point1->XY(), mySegment->Point2->XY())
++                            .Angle(gp_Vec2d(theSegment.Point1->XY(), theSegment.Point2->XY()));
++
++    if (std::abs(aAngle) < MaxTangentAngle)
++    {
++      return true;
++    }
++
++    if (mySelfSegmentIndex == -1)
++    {
++      return false;
++    }
++
++    gp_XY        aPrevVec;
++    double       aSumS   = 0.;
++    const gp_XY& aRefPnt = theIntPnt.Coord();
++    for (int i = mySelfSegmentIndex; i < theSegmentIndex; ++i)
++    {
++      const BRepMesh_FaceChecker::Segment& aCurrSegment = mySegments->Value(i);
++      gp_XY                                aCurVec      = aCurrSegment.Point2->XY() - aRefPnt;
++
++      if (aCurVec.SquareModulus() < gp::Resolution())
++      {
++        continue;
++      }
++
++      if (aPrevVec.SquareModulus() > gp::Resolution())
++      {
++        aSumS += aPrevVec ^ aCurVec;
++      }
++
++      aPrevVec = aCurVec;
++    }
++
++    return std::abs(aSumS / 2.) < myMaxLoopSize;
++  }
++
+ private:
+   double                                 myMaxLoopSize;
+   int                                    mySelfSegmentIndex;
+@@ -212,6 +239,7 @@ private:
+   const BRepMesh_FaceChecker::Segment*   mySegment;
+   Bnd_Box2d                              myBox;
+   IMeshData::VectorOfInteger             myIndices;
++  IMeshData::VectorOfInteger             myFoldIndices;
+ };
+ } // namespace
+ 
+@@ -233,6 +261,7 @@ BRepMesh_FaceChecker::~BRepMesh_FaceChecker() = default;
+ bool BRepMesh_FaceChecker::Perform()
+ {
+   myIntersectingEdges = new IMeshData::MapOfIEdgePtr;
++  myFoldingEdges      = new IMeshData::MapOfIEdgePtr;
+   collectSegments();
+ 
+   OSD_Parallel::For(0, myDFace->WiresNb(), *this, !isParallel());
+@@ -241,6 +270,7 @@ bool BRepMesh_FaceChecker::Perform()
+   myWiresBndBoxTree.Nullify();
+   myWiresSegments.Nullify();
+   myWiresIntersectingEdges.Nullify();
++  myWiresFoldingEdges.Nullify();
+   return myIntersectingEdges->IsEmpty();
+ }
+ 
+@@ -252,6 +282,7 @@ void BRepMesh_FaceChecker::collectSegments()
+   OSD_Parallel::For(0, myDFace->WiresNb(), aSegmentsFiller, !isParallel());
+ 
+   myWiresIntersectingEdges = new ArrayOfMapOfIEdgePtr(0, myDFace->WiresNb() - 1);
++  myWiresFoldingEdges      = new ArrayOfMapOfIEdgePtr(0, myDFace->WiresNb() - 1);
+ }
+ 
+ //=================================================================================================
+@@ -261,6 +292,7 @@ void BRepMesh_FaceChecker::perform(const int theWireIndex) const
+   const occ::handle<Segments>&      aSegments1 = myWiresSegments->Value(theWireIndex);
+   Handle(IMeshData::MapOfIEdgePtr)& aIntersections =
+     myWiresIntersectingEdges->ChangeValue(theWireIndex);
++  Handle(IMeshData::MapOfIEdgePtr)& aFoldings = myWiresFoldingEdges->ChangeValue(theWireIndex);
+ 
+   // TODO: Tolerance is set to twice value of face deflection in order to fit regressions.
+   BndBox2dTreeSelector aSelector(2 * myDFace->GetDeflection());
+@@ -276,19 +308,37 @@ void BRepMesh_FaceChecker::perform(const int theWireIndex) const
+       aSelector.Reset(&aSegment1, (aWireIt == theWireIndex) ? aSegmentIt : -1);
+       if (aBndBoxTree2->Select(aSelector) != 0)
+       {
+-        if (aIntersections.IsNull())
++        const IMeshData::VectorOfInteger& aSegments = aSelector.Indices();
++        if (!aSegments.IsEmpty())
+         {
+-          aIntersections = new IMeshData::MapOfIEdgePtr;
++          if (aIntersections.IsNull())
++          {
++            aIntersections = new IMeshData::MapOfIEdgePtr;
++          }
++          aIntersections->Add(aSegment1.EdgePtr);
+         }
+ 
+-        aIntersections->Add(aSegment1.EdgePtr);
+-
+-        const IMeshData::VectorOfInteger& aSegments = aSelector.Indices();
+         for (int aSelIt = 0; aSelIt < aSegments.Length(); ++aSelIt)
+         {
+           const BRepMesh_FaceChecker::Segment& aSegment2 = aSegments2->Value(aSegments(aSelIt));
+           aIntersections->Add(aSegment2.EdgePtr);
+         }
++
++        // Refining both edges of a fold keeps the ratio of their chords,
++        // which decides the fold, so only the edge with the longer chord
++        // is refined.
++        const IMeshData::VectorOfInteger& aFolds = aSelector.FoldIndices();
++        if (!aFolds.IsEmpty() && aFoldings.IsNull())
++        {
++          aFoldings = new IMeshData::MapOfIEdgePtr;
++        }
++        for (int aSelIt = 0; aSelIt < aFolds.Length(); ++aSelIt)
++        {
++          const BRepMesh_FaceChecker::Segment& aSegment2 = aSegments2->Value(aFolds(aSelIt));
++          const double aSqLen1 = aSegment1.Point1->SquareDistance(*aSegment1.Point2);
++          const double aSqLen2 = aSegment2.Point1->SquareDistance(*aSegment2.Point2);
++          aFoldings->Add(aSqLen1 > aSqLen2 ? aSegment1.EdgePtr : aSegment2.EdgePtr);
++        }
+       }
+     }
+   }
+@@ -305,5 +355,11 @@ void BRepMesh_FaceChecker::collectResult()
+     {
+       NCollection_MapAlgo::Unite(*myIntersectingEdges, *aEdges);
+     }
++
++    const Handle(IMeshData::MapOfIEdgePtr)& aFoldEdges = myWiresFoldingEdges->Value(aWireIt);
++    if (!aFoldEdges.IsNull())
++    {
++      NCollection_MapAlgo::Unite(*myFoldingEdges, *aFoldEdges);
++    }
+   }
+ }
+diff --git a/src/ModelingAlgorithms/TKMesh/BRepMesh/BRepMesh_FaceChecker.hxx b/src/ModelingAlgorithms/TKMesh/BRepMesh/BRepMesh_FaceChecker.hxx
+index 0864d9fb01..b4948edbc3 100644
+--- a/src/ModelingAlgorithms/TKMesh/BRepMesh/BRepMesh_FaceChecker.hxx
++++ b/src/ModelingAlgorithms/TKMesh/BRepMesh/BRepMesh_FaceChecker.hxx
+@@ -74,6 +74,11 @@ public: //! @name mesher API
+     return myIntersectingEdges;
+   }
+ 
++  //! Returns edges to refine where the wire folds between two edges: a crossing
++  //! that is near-tangent or closes a small loop, as where edges meet at a zero
++  //! angle. A fold does not make the wire self-intersecting.
++  const Handle(IMeshData::MapOfIEdgePtr)& GetFoldingEdges() const { return myFoldingEdges; }
++
+   //! Checks wire with the given index for intersection with others.
+   void operator()(const int theWireIndex) const { perform(theWireIndex); }
+ 
+@@ -104,7 +109,9 @@ private:
+   occ::handle<ArrayOfSegments>      myWiresSegments;
+   occ::handle<ArrayOfBndBoxTree>    myWiresBndBoxTree;
+   occ::handle<ArrayOfMapOfIEdgePtr> myWiresIntersectingEdges;
++  occ::handle<ArrayOfMapOfIEdgePtr> myWiresFoldingEdges;
+   Handle(IMeshData::MapOfIEdgePtr)  myIntersectingEdges;
++  Handle(IMeshData::MapOfIEdgePtr)  myFoldingEdges;
+ };
+ 
+ #endif
+diff --git a/src/ModelingAlgorithms/TKMesh/BRepMesh/BRepMesh_ModelHealer.cxx b/src/ModelingAlgorithms/TKMesh/BRepMesh/BRepMesh_ModelHealer.cxx
+index dea892e23f..f4dc6aa011 100644
+--- a/src/ModelingAlgorithms/TKMesh/BRepMesh/BRepMesh_ModelHealer.cxx
++++ b/src/ModelingAlgorithms/TKMesh/BRepMesh/BRepMesh_ModelHealer.cxx
+@@ -151,10 +151,12 @@ bool BRepMesh_ModelHealer::performInternal(const occ::handle<IMeshData_Model>& t
+   myParameters.MinSize = Precision::Confusion();
+ 
+   myFaceIntersectingEdges = new IMeshData::DMapOfIFacePtrsMapOfIEdgePtrs;
++  myFaceFoldingEdges      = new IMeshData::DMapOfIFacePtrsMapOfIEdgePtrs;
+   for (int aFaceIt = 0; aFaceIt < myModel->FacesNb(); ++aFaceIt)
+   {
+     myFaceIntersectingEdges->Bind(myModel->GetFace(aFaceIt).get(),
+                                   Handle(IMeshData::MapOfIEdgePtr)());
++    myFaceFoldingEdges->Bind(myModel->GetFace(aFaceIt).get(), Handle(IMeshData::MapOfIEdgePtr)());
+   }
+ 
+   // TODO: Here we can process edges in order to remove close discrete points.
+@@ -172,7 +174,10 @@ bool BRepMesh_ModelHealer::performInternal(const occ::handle<IMeshData_Model>& t
+     }
+   }
+ 
++  // A fold left after refinement is meshed as it is: it does not make the wire
++  // self-intersecting, and the mesher often copes with it.
+   myFaceIntersectingEdges.Nullify();
++  myFaceFoldingEdges.Nullify();
+   myModel.Nullify(); // Do not hold link to model.
+   return true;
+ }
+@@ -224,14 +229,18 @@ void BRepMesh_ModelHealer::amplifyEdges()
+ 
+ bool BRepMesh_ModelHealer::popEdgesToUpdate(IMeshData::MapOfIEdgePtr& theEdgesToUpdate)
+ {
+-  IMeshData::DMapOfIFacePtrsMapOfIEdgePtrs::Iterator aFaceIt(*myFaceIntersectingEdges);
+-  for (; aFaceIt.More(); aFaceIt.Next())
++  for (const Handle(IMeshData::DMapOfIFacePtrsMapOfIEdgePtrs)& aFaceEdges :
++       {myFaceIntersectingEdges, myFaceFoldingEdges})
+   {
+-    Handle(IMeshData::MapOfIEdgePtr)& aIntersections = aFaceIt.ChangeValue();
+-    if (!aIntersections.IsNull())
++    IMeshData::DMapOfIFacePtrsMapOfIEdgePtrs::Iterator aFaceIt(*aFaceEdges);
++    for (; aFaceIt.More(); aFaceIt.Next())
+     {
+-      NCollection_MapAlgo::Unite(theEdgesToUpdate, *aIntersections);
+-      aIntersections.Nullify();
++      Handle(IMeshData::MapOfIEdgePtr)& aEdges = aFaceIt.ChangeValue();
++      if (!aEdges.IsNull())
++      {
++        NCollection_MapAlgo::Unite(theEdgesToUpdate, *aEdges);
++        aEdges.Nullify();
++      }
+     }
+   }
+ 
+@@ -249,13 +258,21 @@ void BRepMesh_ModelHealer::process(const IMeshData::IFaceHandle& theDFace) const
+     Handle(IMeshData::MapOfIEdgePtr)& aIntersections =
+       myFaceIntersectingEdges->ChangeFind(theDFace.get());
+     aIntersections.Nullify();
++    Handle(IMeshData::MapOfIEdgePtr)& aFoldings = myFaceFoldingEdges->ChangeFind(theDFace.get());
++    aFoldings.Nullify();
+ 
+     fixFaceBoundaries(theDFace);
+ 
+     if (!theDFace->IsSet(IMeshData_Failure))
+     {
+       BRepMesh_FaceChecker aChecker(theDFace, myParameters);
+-      if (!aChecker.Perform())
++      const bool           isWireValid = aChecker.Perform();
++      if (!aChecker.GetFoldingEdges()->IsEmpty())
++      {
++        aFoldings = aChecker.GetFoldingEdges();
++      }
++
++      if (!isWireValid)
+       {
+ #ifdef DEBUG_HEALER
+         std::cout << "Failed : #" << aChecker.GetIntersectingEdges()->Size() << std::endl;
+diff --git a/src/ModelingAlgorithms/TKMesh/BRepMesh/BRepMesh_ModelHealer.hxx b/src/ModelingAlgorithms/TKMesh/BRepMesh/BRepMesh_ModelHealer.hxx
+index f433b4290b..8c37430a20 100644
+--- a/src/ModelingAlgorithms/TKMesh/BRepMesh/BRepMesh_ModelHealer.hxx
++++ b/src/ModelingAlgorithms/TKMesh/BRepMesh/BRepMesh_ModelHealer.hxx
+@@ -164,6 +164,7 @@ private:
+   occ::handle<IMeshData_Model>                     myModel;
+   IMeshTools_Parameters                            myParameters;
+   Handle(IMeshData::DMapOfIFacePtrsMapOfIEdgePtrs) myFaceIntersectingEdges;
++  Handle(IMeshData::DMapOfIFacePtrsMapOfIEdgePtrs) myFaceFoldingEdges;
+ };
+ 
+ #endif
+\ No newline at end of file
+diff --git a/src/ModelingAlgorithms/TKMesh/GTests/BRepMesh_IncrementalMesh_Test.cxx b/src/ModelingAlgorithms/TKMesh/GTests/BRepMesh_IncrementalMesh_Test.cxx
+index 4f5fa967c8..c1262052f1 100644
+--- a/src/ModelingAlgorithms/TKMesh/GTests/BRepMesh_IncrementalMesh_Test.cxx
++++ b/src/ModelingAlgorithms/TKMesh/GTests/BRepMesh_IncrementalMesh_Test.cxx
+@@ -16,6 +16,8 @@
+ #include <BVH_Triangulation.hxx>
+ #include <BVH_Tools.hxx>
+ #include <Geom_BSplineSurface.hxx>
++#include <BRepAlgoAPI_Common.hxx>
++#include <BRepAlgoAPI_Cut.hxx>
+ #include <BRepAlgoAPI_Fuse.hxx>
+ #include <BRep_Builder.hxx>
+ #include <BRep_Tool.hxx>
+@@ -585,3 +587,51 @@ TEST(BRepMesh_IncrementalMeshTest, LocalizedSplinePeaksRespectDeflection)
+     EXPECT_LE(aMaxDistance, aParameters.Deflection);
+   }
+ }
++
++// A sphere cut by two planes and a cylinder tangent to both has a face with two
++// zero-angle corners. The chord of a plane's circle passes beyond the polygon of
++// the cylinder's curve near such a corner, so the face's boundary folds; meshing
++// must refine the circle rather than leave the face without triangles.
++TEST(BRepMesh_IncrementalMeshTest, SpherePatchWithZeroAngleCorners_IsMeshedWatertight)
++{
++  // Planes x = 9.65 and y = 9.65; the cylinder r = 1.5 touches both.
++  const TopoDS_Shape aBox =
++    BRepPrimAPI_MakeBox(gp_Pnt(9.65, 9.65, 0.0), gp_Pnt(11.15, 11.15, 30.0)).Shape();
++  const TopoDS_Shape aCylinder =
++    BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(11.15, 11.15, 0.0), gp::DZ()), 1.5, 30.0).Shape();
++  BRepAlgoAPI_Cut aWedge(aBox, aCylinder);
++  ASSERT_TRUE(aWedge.IsDone());
++  BRepAlgoAPI_Common aShape(aWedge.Shape(), BRepPrimAPI_MakeSphere(22.0).Shape());
++  ASSERT_TRUE(aShape.IsDone());
++
++  BRepMesh_IncrementalMesh aMesher(aShape.Shape(), 0.01, false, 0.1, false);
++  ASSERT_TRUE(aMesher.IsDone());
++  EXPECT_EQ(aMesher.GetStatusFlags(), 0);
++
++  int aSphereFaces = 0;
++  for (TopExp_Explorer aFaceExplorer(aShape.Shape(), TopAbs_FACE); aFaceExplorer.More();
++       aFaceExplorer.Next())
++  {
++    const TopoDS_Face&                    aFace = TopoDS::Face(aFaceExplorer.Current());
++    TopLoc_Location                       aLocation;
++    const occ::handle<Poly_Triangulation> aTriangulation =
++      BRep_Tool::Triangulation(aFace, aLocation);
++    ASSERT_FALSE(aTriangulation.IsNull());
++    EXPECT_GT(aTriangulation->NbTriangles(), 0);
++    if (BRepAdaptor_Surface(aFace).GetType() == GeomAbs_Sphere)
++    {
++      ++aSphereFaces;
++    }
++
++    // Every edge has its nodes on the face's triangulation, so the mesh is closed.
++    for (TopExp_Explorer anEdgeExplorer(aFace, TopAbs_EDGE); anEdgeExplorer.More();
++         anEdgeExplorer.Next())
++    {
++      EXPECT_FALSE(BRep_Tool::PolygonOnTriangulation(TopoDS::Edge(anEdgeExplorer.Current()),
++                                                     aTriangulation,
++                                                     aLocation)
++                     .IsNull());
++    }
++  }
++  EXPECT_EQ(aSphereFaces, 1);
++}
+-- 
+2.50.1 (Apple Git-155)
+
