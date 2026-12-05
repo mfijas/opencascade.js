@@ -1,0 +1,73 @@
+From aa022ed826d4d5b53aa1aa86314f959a15000248 Mon Sep 17 00:00:00 2001
+From: mfijas <michal.fijas@gmail.com>
+Date: Sat, 5 Dec 2026 19:47:46 +0100
+Subject: [PATCH] Modeling - Evaluate each curve sample point once in
+ IntCurveSurface_TheHCurveTool::SamplePars
+
+SamplePars chooses a B-spline curve's sample points by testing each run of
+candidate points against the line through its ends, and for each new end
+evaluated again every point before it, with Geom_BSplineCurve::Value,
+which keeps no cache. Each candidate point is now evaluated once, when
+first needed, and kept, as Adaptor3d_TopolTool::BSplSamplePnts does along
+each isoline. The points and so the samples are the same.
+
+In a boolean between two solids built to touch (an edge of degree 8 with
+33 C2 intervals lying on a fillet surface of the other), it saves 2.3 % of
+the pave filler's instructions, on 8.0.1.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../IntCurveSurface_TheHCurveTool.cxx         | 21 ++++++++++++++-----
+ 1 file changed, 16 insertions(+), 5 deletions(-)
+
+diff --git a/src/ModelingAlgorithms/TKGeomAlgo/IntCurveSurface/IntCurveSurface_TheHCurveTool.cxx b/src/ModelingAlgorithms/TKGeomAlgo/IntCurveSurface/IntCurveSurface_TheHCurveTool.cxx
+index 8dd072917f..3c032ceb86 100644
+--- a/src/ModelingAlgorithms/TKGeomAlgo/IntCurveSurface/IntCurveSurface_TheHCurveTool.cxx
++++ b/src/ModelingAlgorithms/TKGeomAlgo/IntCurveSurface/IntCurveSurface_TheHCurveTool.cxx
+@@ -208,6 +208,19 @@ occ::handle<NCollection_HArray1<double>> IntCurveSurface_TheHCurveTool::SamplePa
+   double tol    = std::max(0.01 * aDefl2, 1.e-9);
+   int    l;
+ 
++  // The analysis visits each sample point many times: evaluate each once, when first needed.
++  NCollection_Array1<gp_Pnt> aPnts(1, nbsu);
++  NCollection_Array1<bool>   aDone(1, nbsu);
++  aDone.Init(false);
++  const auto aValue = [&](const int theI) -> const gp_Pnt& {
++    if (!aDone(theI))
++    {
++      aPnts(theI) = aBC->Value(aPars(theI));
++      aDone(theI) = true;
++    }
++    return aPnts(theI);
++  };
++
+   int NbSamples = 2;
+   aFlg(1)       = true;
+   aFlg(nbsu)    = true;
+@@ -221,12 +234,10 @@ occ::handle<NCollection_HArray1<double>> IntCurveSurface_TheHCurveTool::SamplePa
+       continue;
+     }
+ 
+-    t2        = aPars(j);
+-    gp_Pnt p1 = aBC->Value(t2);
++    const gp_Pnt& p1 = aValue(j);
+     for (k = j + 2; k <= nbsu; ++k)
+     {
+-      t2        = aPars(k);
+-      gp_Pnt p2 = aBC->Value(t2);
++      const gp_Pnt& p2 = aValue(k);
+ 
+       if (p1.SquareDistance(p2) <= tol)
+       {
+@@ -244,7 +255,7 @@ occ::handle<NCollection_HArray1<double>> IntCurveSurface_TheHCurveTool::SamplePa
+           break;
+         }
+ 
+-        gp_Pnt pp = aBC->Value(aPars(l));
++        const gp_Pnt& pp = aValue(l);
+         double d  = lin.SquareDistance(pp);
+ 
+         if (d <= aDefl2)
+-- 
+2.50.1 (Apple Git-155)
+
