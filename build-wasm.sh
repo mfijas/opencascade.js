@@ -756,6 +756,8 @@ step_apply_patches() {
   "$OCJS_PYTHON" src/patches/patch_gprops_inner_integral.py
   echo "  Applying BRepMesh zero-angle fold patch..."
   "$OCJS_PYTHON" src/patches/patch_brepmesh_zero_angle_fold.py
+  echo "  Applying IntCurveSurface polyhedron-once patch..."
+  "$OCJS_PYTHON" src/patches/patch_intcurvesurface_polyhedron_once.py
   echo "  Applying strict-link symbol patches..."
   "$OCJS_PYTHON" src/patches/patch_strict_link_symbols.py
   _ensure_standard_version_hxx

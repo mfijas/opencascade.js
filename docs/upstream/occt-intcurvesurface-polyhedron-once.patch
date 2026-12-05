@@ -1,0 +1,183 @@
+diff --git a/src/ModelingAlgorithms/TKGeomAlgo/IntCurveSurface/IntCurveSurface_HInter.cxx b/src/ModelingAlgorithms/TKGeomAlgo/IntCurveSurface/IntCurveSurface_HInter.cxx
+index 296691f2f6..06481f995f 100644
+--- a/src/ModelingAlgorithms/TKGeomAlgo/IntCurveSurface/IntCurveSurface_HInter.cxx
++++ b/src/ModelingAlgorithms/TKGeomAlgo/IntCurveSurface/IntCurveSurface_HInter.cxx
+@@ -46,6 +46,8 @@
+ #include <IntCurveSurface_TheQuadCurvExactHInter.hxx>
+ #include <IntCurveSurface_TheQuadCurvFuncOfTheQuadCurvExactHInter.hxx>
+ 
++#include <memory>
++
+ #include "IntCurveSurface_Inter.pxx"
+ 
+ // Type aliases for readability
+@@ -133,6 +135,9 @@ void IntCurveSurface_HInter::Perform(const TheCurve&   curve,
+                                      const double      U2,
+                                      const double      V2)
+ {
++  // A curve with several C2 intervals is intersected one interval at a time, each against the
++  // same UV bounds of the surface: sample the surface into its polyhedron once.
++  std::unique_ptr<ThePolyhedron> aPolyhedron;
+   IntCurveSurface_InterImpl::
+     PerformBounds<TheCurve, TheCurveTool, TheSurface, TheSurfaceTool, ThePolygon>(
+       curve,
+@@ -148,13 +153,27 @@ void IntCurveSurface_HInter::Perform(const TheCurve&   curve,
+              double            v1,
+              double            u2,
+              double            v2) { this->PerformConicSurf(conic, c, s, u1, v1, u2, v2); },
+-      [this](const TheCurve&   c,
+-             const ThePolygon& p,
+-             const TheSurface& s,
+-             double            u1,
+-             double            v1,
+-             double            u2,
+-             double            v2) { this->InternalPerform(c, p, s, u1, v1, u2, v2); },
++      [this, &aPolyhedron](const TheCurve&   c,
++                           const ThePolygon& p,
++                           const TheSurface& s,
++                           double            u1,
++                           double            v1,
++                           double            u2,
++                           double            v2) {
++        const GeomAbs_SurfaceType aType = TheSurfaceTool::GetType(s);
++        if (aType == GeomAbs_Plane || aType == GeomAbs_Cylinder || aType == GeomAbs_Cone
++            || aType == GeomAbs_Sphere)
++        {
++          this->InternalPerform(c, p, s, u1, v1, u2, v2);
++          return;
++        }
++        if (!aPolyhedron)
++        {
++          aPolyhedron = IntCurveSurface_InterImpl::
++            MakePolyhedron<TheSurface, TheSurfaceTool, ThePolyhedron>(s, u1, v1, u2, v2);
++        }
++        this->InternalPerform(c, p, s, *aPolyhedron, u1, v1, u2, v2);
++      },
+       [this](const TheCurve& c, const TheSurface& s) { this->InternalPerformCurveQuadric(c, s); });
+ }
+ 
+diff --git a/src/ModelingAlgorithms/TKGeomAlgo/IntCurveSurface/IntCurveSurface_Inter.pxx b/src/ModelingAlgorithms/TKGeomAlgo/IntCurveSurface/IntCurveSurface_Inter.pxx
+index 1591225f04..b5c6fbf18d 100644
+--- a/src/ModelingAlgorithms/TKGeomAlgo/IntCurveSurface/IntCurveSurface_Inter.pxx
++++ b/src/ModelingAlgorithms/TKGeomAlgo/IntCurveSurface/IntCurveSurface_Inter.pxx
+@@ -41,6 +41,8 @@
+ #include <NCollection_Array1.hxx>
+ #include <NCollection_HArray1.hxx>
+ 
++#include <memory>
++
+ #include "IntCurveSurface_InterUtils.pxx"
+ 
+ namespace IntCurveSurface_InterImpl
+@@ -438,6 +440,44 @@ void InternalPerformCurveQuadric(const CurveType&   theCurve,
+   }
+ }
+ 
++//! Samples a non-quadric surface within the given UV bounds into a polyhedron: a B-spline at
++//! its own sample points, any other surface on a grid of at most 40 x 40. A caller intersecting
++//! several polygons with the same bounds can build it once.
++template <typename SurfaceType, typename SurfaceTool, typename PolyhedronType>
++std::unique_ptr<PolyhedronType> MakePolyhedron(const SurfaceType& theSurface,
++                                               const double       theU1,
++                                               const double       theV1,
++                                               const double       theU2,
++                                               const double       theV2)
++{
++  if (SurfaceTool::GetType(theSurface) != GeomAbs_BSplineSurface)
++  {
++    int nbsu = SurfaceTool::NbSamplesU(theSurface, theU1, theU2);
++    int nbsv = SurfaceTool::NbSamplesV(theSurface, theV1, theV2);
++    if (nbsu > 40)
++    {
++      nbsu = 40;
++    }
++    if (nbsv > 40)
++    {
++      nbsv = 40;
++    }
++    return std::make_unique<PolyhedronType>(theSurface, nbsu, nbsv, theU1, theV1, theU2, theV2);
++  }
++  occ::handle<Adaptor3d_Surface> aS = SurfaceTool::UTrim(theSurface, theU1, theU2, 1.e-9);
++  aS                                = aS->VTrim(theV1, theV2, 1.e-9);
++  occ::handle<Adaptor3d_TopolTool> aTopTool = new Adaptor3d_TopolTool(aS);
++  double                           defl     = 0.1;
++  aTopTool->SamplePnts(defl, 10, 10);
++
++  int                        nbpu = aTopTool->NbSamplesU();
++  int                        nbpv = aTopTool->NbSamplesV();
++  NCollection_Array1<double> Upars(1, nbpu), Vpars(1, nbpv);
++  aTopTool->UParameters(Upars);
++  aTopTool->VParameters(Vpars);
++  return std::make_unique<PolyhedronType>(theSurface, Upars, Vpars);
++}
++
+ //! Internal perform with polygon and UV bounds, creating polyhedron as needed.
+ template <typename CurveType,
+           typename CurveTool,
+@@ -462,52 +502,20 @@ void InternalPerformPolygonBounds(const CurveType&        theCurve,
+   if ((aSurfaceType != GeomAbs_Plane) && (aSurfaceType != GeomAbs_Cylinder)
+       && (aSurfaceType != GeomAbs_Cone) && (aSurfaceType != GeomAbs_Sphere))
+   {
+-    if (aSurfaceType != GeomAbs_BSplineSurface)
+-    {
+-      int nbsu = SurfaceTool::NbSamplesU(theSurface, theU1, theU2);
+-      int nbsv = SurfaceTool::NbSamplesV(theSurface, theV1, theV2);
+-      if (nbsu > 40)
+-      {
+-        nbsu = 40;
+-      }
+-      if (nbsv > 40)
+-      {
+-        nbsv = 40;
+-      }
+-      PolyhedronType polyhedron(theSurface, nbsu, nbsv, theU1, theV1, theU2, theV2);
+-      theInternalPerformPoly(theCurve,
+-                             thePolygon,
+-                             theSurface,
+-                             polyhedron,
+-                             theU1,
+-                             theV1,
+-                             theU2,
+-                             theV2);
+-    }
+-    else
+-    {
+-      occ::handle<Adaptor3d_Surface> aS = SurfaceTool::UTrim(theSurface, theU1, theU2, 1.e-9);
+-      aS                                = aS->VTrim(theV1, theV2, 1.e-9);
+-      occ::handle<Adaptor3d_TopolTool> aTopTool = new Adaptor3d_TopolTool(aS);
+-      double                           defl     = 0.1;
+-      aTopTool->SamplePnts(defl, 10, 10);
+-
+-      int                        nbpu = aTopTool->NbSamplesU();
+-      int                        nbpv = aTopTool->NbSamplesV();
+-      NCollection_Array1<double> Upars(1, nbpu), Vpars(1, nbpv);
+-      aTopTool->UParameters(Upars);
+-      aTopTool->VParameters(Vpars);
+-
+-      PolyhedronType polyhedron(theSurface, Upars, Vpars);
+-      theInternalPerformPoly(theCurve,
+-                             thePolygon,
+-                             theSurface,
+-                             polyhedron,
+-                             theU1,
+-                             theV1,
+-                             theU2,
+-                             theV2);
+-    }
++    std::unique_ptr<PolyhedronType> aPolyhedron =
++      MakePolyhedron<SurfaceType, SurfaceTool, PolyhedronType>(theSurface,
++                                                               theU1,
++                                                               theV1,
++                                                               theU2,
++                                                               theV2);
++    theInternalPerformPoly(theCurve,
++                           thePolygon,
++                           theSurface,
++                           *aPolyhedron,
++                           theU1,
++                           theV1,
++                           theU2,
++                           theV2);
+   }
+   else
+   {
