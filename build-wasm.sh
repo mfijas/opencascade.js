@@ -762,6 +762,10 @@ step_apply_patches() {
   "$OCJS_PYTHON" src/patches/patch_bspline_sample_once.py
   echo "  Applying UnifySameDomain safe-tolerances patch..."
   "$OCJS_PYTHON" src/patches/patch_unify_safe_tolerances.py
+  echo "  Applying surface span-caches patch..."
+  "$OCJS_PYTHON" src/patches/patch_surface_span_caches.py
+  echo "  Applying face polyhedra-once patch..."
+  "$OCJS_PYTHON" src/patches/patch_face_polyhedra_once.py
   echo "  Applying strict-link symbol patches..."
   "$OCJS_PYTHON" src/patches/patch_strict_link_symbols.py
   _ensure_standard_version_hxx

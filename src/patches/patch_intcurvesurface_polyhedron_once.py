@@ -279,6 +279,12 @@ template <typename CurveType,
     ),
 )
 
+# The files once later patches to them have run on top of this one, also
+# "already patched" here (patch_face_polyhedra_once.py).
+LATER_PATCHED_SHA256 = (
+    "c6c9f61ada327dba2edc4755c5863be6149253ac284b7c355e8f1c11fd106011",
+)
+
 
 def apply(content: str, replacements) -> str:
     for anchor, replacement in replacements:
@@ -306,7 +312,7 @@ def patch(occt_root: str) -> bool:
         with open(path, encoding="utf-8") as f:
             content = f.read()
         actual = sha256(content)
-        if actual == patched:
+        if actual == patched or actual in LATER_PATCHED_SHA256:
             print(f"Already patched: {path}")
             continue
         if actual != pristine:
