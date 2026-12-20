@@ -768,6 +768,8 @@ step_apply_patches() {
   "$OCJS_PYTHON" src/patches/patch_face_polyhedra_once.py
   echo "  Applying section-curve end-on-edge patch..."
   "$OCJS_PYTHON" src/patches/patch_section_curve_end_on_edge.py
+  echo "  Applying existing-edge on both faces patch..."
+  "$OCJS_PYTHON" src/patches/patch_existing_edge_on_both_faces.py
   echo "  Applying strict-link symbol patches..."
   "$OCJS_PYTHON" src/patches/patch_strict_link_symbols.py
   _ensure_standard_version_hxx
