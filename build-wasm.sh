@@ -772,6 +772,8 @@ step_apply_patches() {
   "$OCJS_PYTHON" src/patches/patch_existing_edge_on_both_faces.py
   echo "  Applying walking line at a touching border patch..."
   "$OCJS_PYTHON" src/patches/patch_walking_touching_at_border.py
+  echo "  Applying offset faces sharing edges patch..."
+  "$OCJS_PYTHON" src/patches/patch_offset_faces_sharing_edges.py
   echo "  Applying strict-link symbol patches..."
   "$OCJS_PYTHON" src/patches/patch_strict_link_symbols.py
   _ensure_standard_version_hxx
