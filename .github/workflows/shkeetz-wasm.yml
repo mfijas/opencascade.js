@@ -1,0 +1,122 @@
+# Builds the OpenCascade wasm shkeetz uses, from this branch's source: OpenCascade with
+# taucad's patches and ours, then replicad's bindings linked against it.
+#
+# Started by pushing a tag, on a commit that has this file:
+#   git tag wasm-1.2.1-shkeetz.N && git push origin wasm-1.2.1-shkeetz.N
+# Never push this branch to main: docker.yml there runs taucad's whole release pipeline.
+name: shkeetz-wasm
+
+on:
+  push:
+    tags: ['wasm-*']
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/mfijas/opencascade.js
+  # npm's replicad-opencascadejs 1.2.1 was built from this commit
+  REPLICAD_COMMIT: 5e4ad9bb5a35bb9ae0571e91c25fa1897ba0570c
+
+jobs:
+  # A job of its own, so that a failure in the bindings doesn't lose the compiled OpenCascade
+  occt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1
+        with: &free-disk
+          large-packages: false
+          docker-images: false
+          swap-storage: false
+          tool-cache: false
+      - uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4
+      - uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 # v4
+        with: &ghcr
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7
+        with:
+          context: .
+          target: occt-libs-single-threaded
+          platforms: linux/amd64
+          outputs: type=cacheonly
+          build-args: SOURCE_DATE_EPOCH=0
+          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-occt
+          cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache-occt,mode=max
+          provenance: false
+
+  image:
+    needs: occt
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1
+        with: *free-disk
+      - uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4
+      - uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 # v4
+        with: *ghcr
+      - uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7
+        with:
+          context: .
+          target: final-single
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.IMAGE }}:${{ github.ref_name }}
+          # SOURCE_URL ties the package to this repository, not to taucad's
+          build-args: |
+            SOURCE_DATE_EPOCH=0
+            REVISION=${{ github.sha }}
+            VERSION=${{ github.ref_name }}
+            SOURCE_URL=https://github.com/${{ github.repository }}
+          cache-from: |
+            type=registry,ref=${{ env.IMAGE }}:buildcache-occt
+            type=registry,ref=${{ env.IMAGE }}:buildcache-image
+          cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache-image,mode=max
+          provenance: false
+
+  link:
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: sgenoud/replicad
+          ref: ${{ env.REPLICAD_COMMIT }}
+          path: replicad
+      - uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1
+        with: *free-disk
+      - uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 # v4
+        with: *ghcr
+      - name: Add our classes to replicad's list
+        run: git -C replicad apply ../shkeetz/bindings.diff
+      - name: Link
+        run: |
+          shkeetz/link.sh --reproducible "$IMAGE:$GITHUB_REF_NAME" \
+            replicad/packages/replicad-opencascadejs/build-config "$RUNNER_TEMP/out"
+      - name: Hashes
+        run: |
+          cd "$RUNNER_TEMP/out"
+          { echo '```'; sha256sum replicad_single.*; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        if: always()
+        with:
+          name: replicad-opencascadejs-${{ github.ref_name }}
+          path: |
+            ${{ runner.temp }}/out/replicad_single.*
+            ${{ runner.temp }}/out/link.log
+          if-no-files-found: error

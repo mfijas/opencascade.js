@@ -1,0 +1,70 @@
+diff --git a/packages/replicad-opencascadejs/build-config/custom_build_single.yml b/packages/replicad-opencascadejs/build-config/custom_build_single.yml
+index b19690e..402494a 100644
+--- a/packages/replicad-opencascadejs/build-config/custom_build_single.yml
++++ b/packages/replicad-opencascadejs/build-config/custom_build_single.yml
+@@ -206,6 +206,7 @@ mainBuild:
+   - symbol: ChFiDS_ChamfMode
+   - symbol: GeomAbs_JoinType
+   - symbol: BRepFill_TypeOfContact
++  - symbol: GeomFill_Trihedron
+   - symbol: Extrema_ExtAlgo
+   - symbol: ShapeFix_Root
+   - symbol: ShapeFix_Solid
+@@ -215,6 +216,12 @@ mainBuild:
+   - symbol: XSControl_Reader
+   - symbol: StlAPI_Reader
+   - symbol: ShapeUpgrade_UnifySameDomain
++  - symbol: ShapeUpgrade_ShapeDivide
++  - symbol: ShapeUpgrade_ShapeDivideClosed
++  - symbol: ShapeUpgrade_ShapeDivideContinuity
++  - symbol: BRepTools_ReShape
++  - symbol: ShapeBuild_ReShape
++  - symbol: BRepTools_History
+   - symbol: ShapeFix_EdgeConnect
+   - symbol: StlAPI
+   - symbol: HLRBRep_Algo
+@@ -238,6 +245,9 @@ mainBuild:
+   - symbol: XCAFDoc_ColorType
+   - symbol: XSControl_WorkSession
+   - symbol: STEPCAFControl_Writer
++  - symbol: STEPCAFControl_Reader
++  - symbol: Standard_GUID
++  - symbol: TCollection_AsciiString
+   - symbol: STEPControl_StepModelType
+   - symbol: IFSelect_ReturnStatus
+   - symbol: IFSelect_WorkSession
+diff --git a/packages/replicad-opencascadejs/build-source/defaults.yml b/packages/replicad-opencascadejs/build-source/defaults.yml
+index 4c82184..314e2a4 100644
+--- a/packages/replicad-opencascadejs/build-source/defaults.yml
++++ b/packages/replicad-opencascadejs/build-source/defaults.yml
+@@ -229,6 +229,7 @@
+     - symbol: ChFiDS_ChamfMode
+     - symbol: GeomAbs_JoinType
+     - symbol: BRepFill_TypeOfContact
++    - symbol: GeomFill_Trihedron
+     - symbol: Extrema_ExtAlgo
+ 
+     - symbol: ShapeFix_Root
+@@ -240,6 +241,12 @@
+     - symbol: XSControl_Reader
+     - symbol: StlAPI_Reader
+     - symbol: ShapeUpgrade_UnifySameDomain
++    - symbol: ShapeUpgrade_ShapeDivide
++    - symbol: ShapeUpgrade_ShapeDivideClosed
++    - symbol: ShapeUpgrade_ShapeDivideContinuity
++    - symbol: BRepTools_ReShape
++    - symbol: ShapeBuild_ReShape
++    - symbol: BRepTools_History
+ 
+     - symbol: ShapeFix_EdgeConnect
+ 
+@@ -267,6 +274,9 @@
+     - symbol: XCAFDoc_ColorType
+     - symbol: XSControl_WorkSession
+     - symbol: STEPCAFControl_Writer
++    - symbol: STEPCAFControl_Reader
++    - symbol: Standard_GUID
++    - symbol: TCollection_AsciiString
+     - symbol: STEPControl_StepModelType
+     - symbol: IFSelect_ReturnStatus
+     - symbol: IFSelect_WorkSession
