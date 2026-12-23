@@ -19,8 +19,24 @@ env:
   REPLICAD_COMMIT: 5e4ad9bb5a35bb9ae0571e91c25fa1897ba0570c
 
 jobs:
+  # A minute, against the half hour a build runs before a bad patch script stops it
+  patches:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Apply every patch twice
+        run: |
+          git init -q "$RUNNER_TEMP/occt"
+          cd "$RUNNER_TEMP/occt"
+          git fetch -q --depth 1 https://github.com/Open-Cascade-SAS/OCCT.git \
+            "$(jq -r '.. | .occt? // empty | .commit' "$GITHUB_WORKSPACE/DEPS.json")"
+          git checkout -q FETCH_HEAD
+          "$GITHUB_WORKSPACE/shkeetz/check-patches.sh" .
+
   # A job of its own, so that a failure in the bindings doesn't lose the compiled OpenCascade
   occt:
+    needs: patches
     runs-on: ubuntu-latest
     timeout-minutes: 350
     permissions:
