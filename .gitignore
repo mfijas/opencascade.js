@@ -68,3 +68,6 @@ packages/toolchain/dist/
 
 # `libcascade build` scratch: rendered ymls + raw container output
 .libcascade/
+
+# macOS Finder folder settings
+.DS_Store
