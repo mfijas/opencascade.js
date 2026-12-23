@@ -18,6 +18,8 @@ env:
   # npm's replicad-opencascadejs 1.2.1 was built from this commit
   REPLICAD_COMMIT: 5e4ad9bb5a35bb9ae0571e91c25fa1897ba0570c
 
+# The time limits are about 2.5 times what a job takes: one can stall, and then has to be rerun
+# (gh run rerun <run> --failed keeps the jobs that finished).
 jobs:
   # A minute, against the half hour a build runs before a bad patch script stops it
   patches:
@@ -38,7 +40,7 @@ jobs:
   occt:
     needs: patches
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 150
     permissions:
       contents: read
       packages: write
@@ -70,7 +72,7 @@ jobs:
   image:
     needs: occt
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 120
     permissions:
       contents: read
       packages: write
@@ -103,7 +105,7 @@ jobs:
   link:
     needs: image
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: read
