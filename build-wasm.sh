@@ -774,6 +774,8 @@ step_apply_patches() {
   "$OCJS_PYTHON" src/patches/patch_walking_touching_at_border.py
   echo "  Applying offset faces sharing edges patch..."
   "$OCJS_PYTHON" src/patches/patch_offset_faces_sharing_edges.py
+  echo "  Applying wire iterator removal patch..."
+  "$OCJS_PYTHON" src/patches/patch_wire_iterator_removal.py
   echo "  Applying strict-link symbol patches..."
   "$OCJS_PYTHON" src/patches/patch_strict_link_symbols.py
   _ensure_standard_version_hxx
