@@ -30,6 +30,11 @@ import sys
 # SHA256 of the pristine upstream file (OCCT b8f597c677).
 PRISTINE_SHA256 = "4ad550a359b9bd35391a8c4fdeb52364c2b47ec9d1541638021636a4856716aa"
 PATCHED_SHA256 = "f4eff21e9351dffba08223b358d1bc7249ee7859ed432fdf3414b25d8599e06a"
+# The file once later patches to it have run on top of this one, also
+# "already patched" here (patch_existing_edge_on_both_faces.py).
+LATER_PATCHED_SHA256 = (
+    "902eba466d477bfd346b170c7ae3b595b3e295f9959f7432dc4e1f58fb30e1b5",
+)
 
 # (anchor, replacement) — every anchor must match exactly once.
 REPLACEMENTS = (
@@ -105,7 +110,7 @@ def patch(filepath: str) -> bool:
         content = f.read()
 
     actual = hashlib.sha256(content.encode("utf-8")).hexdigest()
-    if actual == PATCHED_SHA256:
+    if actual == PATCHED_SHA256 or actual in LATER_PATCHED_SHA256:
         print(f"Already patched: {filepath}")
         return True
     if actual != PRISTINE_SHA256:
