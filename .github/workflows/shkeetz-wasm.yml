@@ -18,8 +18,10 @@ env:
   # npm's replicad-opencascadejs 1.2.1 was built from this commit
   REPLICAD_COMMIT: 5e4ad9bb5a35bb9ae0571e91c25fa1897ba0570c
 
-# The time limits are about 2.5 times what a job takes: one can stall, and then has to be rerun
-# (gh run rerun <run> --failed keeps the jobs that finished).
+# The time limits are a safety net, well above the slowest runs so far: occt 35 to 58 minutes, image
+# 45 to about 75, link 12 to 15. GitHub's live log of the image job stops at about 33,000 lines, some
+# 10 minutes into the bindings, while the job goes on: a still log there doesn't mean it hangs.
+# gh run rerun <run> --failed keeps the jobs that finished.
 jobs:
   # A minute, against the half hour a build runs before a bad patch script stops it
   patches:
