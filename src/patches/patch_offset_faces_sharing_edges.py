@@ -29,6 +29,12 @@ import hashlib
 import os
 import sys
 
+# BRepOffset_Inter3d.cxx once later patches to it have run on top of this one, also
+# "already patched" here (patch_offset_vertex_into_edge.py).
+LATER_PATCHED_SHA256 = (
+    "9405fce7bc5a9922cc98d7d3cb2d4a6be9115a1138b2b2e50258a7c398cc985f",
+)
+
 # (path in the OCCT tree, SHA256 before, SHA256 after, (anchor, replacement)
 # pairs applied in order, each anchor matching exactly once).
 # All files are pristine (OCCT b8f597c677).
@@ -430,7 +436,7 @@ def patch(occt_root: str) -> bool:
         with open(path, encoding="utf-8") as f:
             content = f.read()
         actual = sha256(content)
-        if actual == patched:
+        if actual == patched or actual in LATER_PATCHED_SHA256:
             print(f"Already patched: {path}")
             continue
         if actual != pristine:
