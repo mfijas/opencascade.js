@@ -778,6 +778,10 @@ step_apply_patches() {
   "$OCJS_PYTHON" src/patches/patch_wire_iterator_removal.py
   echo "  Applying offset vertex into edge patch..."
   "$OCJS_PYTHON" src/patches/patch_offset_vertex_into_edge.py
+  echo "  Applying walk past stop points patch..."
+  "$OCJS_PYTHON" src/patches/patch_walking_passed_points.py
+  echo "  Applying face box patch..."
+  "$OCJS_PYTHON" src/patches/patch_face_box_own_extremes.py
   echo "  Applying strict-link symbol patches..."
   "$OCJS_PYTHON" src/patches/patch_strict_link_symbols.py
   _ensure_standard_version_hxx
