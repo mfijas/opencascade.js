@@ -8,7 +8,10 @@
 - **Local carrier**: `src/patches/patch_chfi3d_inttraces_recadre.py`, applied by
   `nx run ocjs:apply-patches`. Remove it once an OCCT release containing the
   upstream fix is pinned.
-- **Status**: prepared, **not submitted**.
+- **Status**: submitted 2026-12-25 as issue [#1952](https://github.com/Open-Cascade-SAS/OCCT/issues/1952) and PR
+  [#1953](https://github.com/Open-Cascade-SAS/OCCT/pull/1953) against `IR`,
+  not merged yet. The PR's branch is rebased and has a GTest; the patch here is
+  the version our build carries.
 
 ## Summary
 

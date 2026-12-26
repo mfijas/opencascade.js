@@ -17,6 +17,7 @@ the local carrier is removed.
 
 | Patch | Upstream | Status |
 | --- | --- | --- |
+| [`occt-chfi3d-inttraces-periodic-param`](occt-chfi3d-inttraces-periodic-param.md) | [Open-Cascade-SAS/OCCT](https://github.com/Open-Cascade-SAS/OCCT) | Submitted: [#1952](https://github.com/Open-Cascade-SAS/OCCT/issues/1952), PR [#1953](https://github.com/Open-Cascade-SAS/OCCT/pull/1953) |
 | [`occt-geom2dgcc-circ2dtancengeo-uninitialised-index`](occt-geom2dgcc-circ2dtancengeo-uninitialised-index.md) | [Open-Cascade-SAS/OCCT](https://github.com/Open-Cascade-SAS/OCCT) | Prepared, not submitted |
 | [`occt-chfi3d-elspine-arclength`](occt-chfi3d-elspine-arclength.md) | [Open-Cascade-SAS/OCCT](https://github.com/Open-Cascade-SAS/OCCT) | Prepared, not submitted |
 | [`occt-extrema-parallel-circles`](occt-extrema-parallel-circles.md) | [Open-Cascade-SAS/OCCT](https://github.com/Open-Cascade-SAS/OCCT) | Prepared, not submitted |
