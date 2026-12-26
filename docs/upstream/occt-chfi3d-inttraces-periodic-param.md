@@ -15,10 +15,11 @@
 
 ## Summary
 
-A round of seven edges round a pocket's foot (R0.7, past a 0.51 mm arc between
-a notch and a flat) builds in 1 of the 8 orders its edges can be added in, on
-the same solid. The others throw `Standard_ConstructionError` from
-`ChFi3d_StripeEdgeInter`: a `Geom2dAdaptor_Curve` with first > last.
+A fillet can build or fail by the order its edges are added in, on the same
+solid. On a real part 7 of 8 orders fail, throwing `Standard_ConstructionError`
+from `ChFi3d_StripeEdgeInter`: a `Geom2dAdaptor_Curve` with first > last. The
+small shape in the issue, two arcs that meet at a corner and a line, on a plate,
+gives an invalid solid instead when the first arc is added first.
 
 Where two stripes meet on a face they share, `ChFi3d_IntTraces` intersects
 their traces on that face. When both traces are circles and a later
@@ -36,10 +37,9 @@ if ((std::abs(pp1 - pref1) < std::abs(p1 - pref1)))
 }
 ```
 
-At the corner (2.1, 2.8) the R3.5 arc's stripe then gets the range
-[6.2264, 1.2870] instead of [−0.0568, 1.3438], whenever it is the second
-stripe of the pair. Which stripe is second follows the order the edges were
-added.
+In the issue's shape the second trace starts at parameter 0 and the point lies
+just before it, so `p2` is 6.2281 instead of −0.0551. Which stripe is second,
+and which point is found first, follow the order the edges were added.
 
 ## Fix
 
@@ -56,5 +56,5 @@ if (isper2)
 p2d = int2d.Value();
 ```
 
-With it every order builds the same valid solid, 627.013 mm³, the volume
-Onshape gives for the part.
+With it every order builds the same valid solid, on the real part and on the
+issue's shape (volume 1278.25).
