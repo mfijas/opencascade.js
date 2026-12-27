@@ -18,14 +18,12 @@ that point:
     }
 
 p1 is brought into range with `recadre`; p2 is not, so it stays in [0, 2*pi)
-while the second stripe's range runs across 0. A round of seven edges round a
-pocket's foot (R0.7, past a 0.51 mm arc) got the range [6.2264, 1.2870]
-instead of [-0.0568, 1.3438] for its R3.5 arc whenever that arc's stripe was
-the second of the pair; ChFi3d_StripeEdgeInter then threw
-Standard_ConstructionError (Geom2dAdaptor_Curve with first > last). Which
-stripe is second follows the order the edges were added, so the same fillet
-built in 1 of 8 orders. With the fix every order builds, and the volume
-matches Onshape's (627.013 mm3).
+while the second stripe's range runs across 0. The stripe then gets a range
+with first > last: on a real part ChFi3d_StripeEdgeInter threw
+Standard_ConstructionError (Geom2dAdaptor_Curve with first > last) in 7 of 8
+edge orders, and the small shape in Open-Cascade-SAS/OCCT issue 1952 gives an
+invalid solid. Which stripe is second follows the order the edges were added.
+With the fix every order builds the same valid solid.
 
 THE FIX — `recadre` p2 when its trace is periodic, as the code before this
 branch does when it first sets p2.
