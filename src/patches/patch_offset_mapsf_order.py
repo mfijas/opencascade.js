@@ -67,9 +67,11 @@ import sys
 PRISTINE_SHA256 = "002411457684d23891e07f651394e6d3701d40aa8a1f6577f6505aec5c048688"
 PATCHED_SHA256 = "fa99530c1985357f1d3585520cb0a04887fb6932f31a15563bee501ae3696a81"
 # The file once later patches to it have run on top of this one, also
-# "already patched" here (patch_offset_vertex_into_edge.py).
+# "already patched" here (patch_offset_vertex_into_edge.py,
+# patch_offset_shallow_crease.py).
 LATER_PATCHED_SHA256 = (
     "b4cfe7096daa94722b68e47e7add35d245885b10cfc3423ae3a77ce9f98ff378",
+    "c3ef9cb36e83989e806bb9ff82d20b470be5e8736facc08fd178e3cbba4fdb50",
 )
 
 ANCHOR_HEAD = """\

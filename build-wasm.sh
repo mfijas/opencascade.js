@@ -786,6 +786,8 @@ step_apply_patches() {
   "$OCJS_PYTHON" src/patches/patch_corrected_frenet_opposite_ends.py
   echo "  Applying STEP turned conic patch..."
   "$OCJS_PYTHON" src/patches/patch_step_turned_conic.py
+  echo "  Applying offset shallow crease patch..."
+  "$OCJS_PYTHON" src/patches/patch_offset_shallow_crease.py
   echo "  Applying strict-link symbol patches..."
   "$OCJS_PYTHON" src/patches/patch_strict_link_symbols.py
   _ensure_standard_version_hxx

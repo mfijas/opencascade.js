@@ -31,6 +31,13 @@ import sys
 # pairs applied in order, each anchor matching exactly once).
 # The files as patch_offset_faces_sharing_edges.py (Inter3d) and
 # patch_offset_mapsf_order.py (MakeOffset) leave them: run after those.
+# A file once patch_offset_shallow_crease.py has run on top of this one, also
+# "already patched" here.
+LATER_PATCHED_SHA256 = (
+    "a993706d57ec9a14400ffb7f7b0daac0684138ac95d9c407666d27393fb4fad3",
+    "c3ef9cb36e83989e806bb9ff82d20b470be5e8736facc08fd178e3cbba4fdb50",
+)
+
 TARGETS = (
     (
         'src/ModelingAlgorithms/TKOffset/BRepOffset/BRepOffset_Inter3d.cxx',
@@ -525,7 +532,7 @@ def patch(occt_root: str) -> bool:
         with open(path, encoding="utf-8") as f:
             content = f.read()
         actual = sha256(content)
-        if actual == patched:
+        if actual == patched or actual in LATER_PATCHED_SHA256:
             print(f"Already patched: {path}")
             continue
         if actual != pristine:

@@ -33,6 +33,7 @@ import sys
 # "already patched" here (patch_offset_vertex_into_edge.py).
 LATER_PATCHED_SHA256 = (
     "9405fce7bc5a9922cc98d7d3cb2d4a6be9115a1138b2b2e50258a7c398cc985f",
+    "a993706d57ec9a14400ffb7f7b0daac0684138ac95d9c407666d27393fb4fad3",
 )
 
 # (path in the OCCT tree, SHA256 before, SHA256 after, (anchor, replacement)
